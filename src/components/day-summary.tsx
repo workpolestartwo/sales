@@ -3,17 +3,17 @@ import type { ActivityType, Profile } from "@/lib/types";
 import { OUTCOME_LABELS, type Outcome } from "@/lib/types";
 import { TierBadge, TypeIcon } from "./ui";
 
-const ACTIVITIES: { type: ActivityType; label: string; target: "target_visits" | "target_calls" | "target_texts" }[] = [
+// Texts aren't planned or targeted, so they're left out of the daily targets.
+const ACTIVITIES: { type: ActivityType; label: string; target: "target_visits" | "target_calls" }[] = [
   { type: "visit", label: "Meetings", target: "target_visits" },
   { type: "call", label: "Calls", target: "target_calls" },
-  { type: "text", label: "Texts", target: "target_texts" },
 ];
 
 const total = (c: Record<ActivityType, number>) => c.visit + c.call + c.text;
 
 function dayStatus(s: DaySummary) {
   if (!s.hasPlan) return "No plan made";
-  if (s.planStatus === "closed") return s.autoClosed ? "Closed automatically" : "Day closed";
+  if (s.planStatus === "closed") return s.autoClosed ? "Closed automatically at 11:59 pm" : "Day closed";
   return "In progress";
 }
 
@@ -45,7 +45,7 @@ function Row({ label, value }: { label: React.ReactNode; value: React.ReactNode 
 }
 
 /** Plan vs actual for one day. Used on Today (after closing) and in Reports. */
-export function DaySummaryCard({ summary: s, profile }: { summary: DaySummary; profile: Profile }) {
+export function DaySummaryCard({ summary: s, profile }: { summary: DaySummary; profile: Pick<Profile, "target_visits" | "target_calls"> }) {
   const planned = total(s.planned);
   const done = total(s.done);
   const outcomes = Object.entries(s.outcomes) as [Outcome, number][];

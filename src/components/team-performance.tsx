@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ChevronRight } from "lucide-react";
+import { CalendarDays, CalendarRange, ChevronRight } from "lucide-react";
 import { relativeDays } from "@/lib/dates";
 import { Empty, TypeIcon } from "./ui";
 
@@ -26,6 +26,49 @@ export interface MemberStats {
   target_texts: number;
 }
 
+/** Per salesperson, for the dashboard: today's plan and the week plan. */
+export interface MemberProgress {
+  /** Today's plan; only when the chosen week is the current one. */
+  day?: { status: "draft" | "confirmed" | "closed" | null; autoClosed: boolean; closedAt: string | null; done: number; planned: number };
+  /** Week plan clients contacted during the week; null until migration 0016 is run. */
+  week: { done: number; planned: number; dueSoFar: number } | null;
+}
+
+const clock = (ts: string) =>
+  new Intl.DateTimeFormat("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }).format(new Date(ts));
+
+function DayChip({ day }: { day: NonNullable<MemberProgress["day"]> }) {
+  const [label, tone] =
+    day.status === "closed"
+      ? [day.autoClosed ? `Auto-closed${day.closedAt ? ` ${clock(day.closedAt)}` : ""}` : `Ended day${day.closedAt ? ` ${clock(day.closedAt)}` : ""}`, day.autoClosed ? "bg-slate-100 text-slate-700" : "bg-emerald-50 text-emerald-800"]
+      : day.status === "confirmed"
+        ? ["Working", "bg-amber-50 text-amber-800"]
+        : ["No plan today", "bg-slate-100 text-slate-600"];
+  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone}`}>{label}</span>;
+}
+
+/** How much of a plan has been met: big percentage, done/planned and a bar. */
+function PlanMarker({ label, done, planned, note, empty }: { label: string; done: number; planned: number; note?: string; empty: string }) {
+  const pct = planned ? Math.round((done / planned) * 100) : null;
+  return (
+    <div className="rounded-xl bg-bg p-3">
+      <p className="text-[11px] font-medium text-muted">{label}</p>
+      {pct == null ? (
+        <p className="mt-1 text-sm text-muted">{empty}</p>
+      ) : (
+        <>
+          <p className="mt-0.5 flex items-baseline gap-1.5">
+            <span className={`text-2xl font-bold tabular-nums ${pct >= 100 ? "text-green-700" : pct < 50 ? "text-red-700" : ""}`}>{pct}%</span>
+            <span className="text-xs text-muted tabular-nums">{done}/{planned}</span>
+          </p>
+          <div className="mt-1.5"><Bar value={done} max={planned} /></div>
+          {note && <p className="mt-1 text-[11px] text-muted">{note}</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
 function Bar({ value, max }: { value: number; max: number }) {
   const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
   return (
@@ -48,20 +91,40 @@ function Metric({ type, label, value, target }: { type: "visit" | "call" | "text
 }
 
 /** Admin: one card per salesperson for the chosen week. Targets = daily target × working days. */
-export function TeamPerformance({ members, workingDays, today, openFlags = {} }: { members: MemberStats[]; workingDays: number; today: string; openFlags?: Record<string, number> }) {
+export function TeamPerformance({
+  members,
+  workingDays,
+  today,
+  openFlags = {},
+  progress,
+  weekStart,
+  reportDate,
+}: {
+  members: MemberStats[];
+  workingDays: number;
+  today: string;
+  openFlags?: Record<string, number>;
+  /** Dashboard mode: plan markers and Daily / Weekly plan buttons on each card. */
+  progress?: Record<string, MemberProgress>;
+  weekStart?: string;
+  /** The day the Daily plan button opens (today, or the last day of a past week). */
+  reportDate?: string;
+}) {
   if (!members.length) return <Empty title="No team members yet" />;
 
   const sum = (k: keyof MemberStats) => members.reduce((s, m) => s + (Number(m[k]) || 0), 0);
   const planned = sum("items_planned"), done = sum("items_done");
+  const weeks = progress ? Object.values(progress).map((p) => p.week).filter((w) => w != null) : [];
+  const weekPlanned = weeks.reduce((s, w) => s + w.planned, 0), weekDone = weeks.reduce((s, w) => s + w.done, 0);
 
   return (
     <div className="space-y-5">
-      <section className="card grid grid-cols-4 divide-x divide-line text-center">
+      <section className={`card grid ${progress ? "grid-cols-4" : "grid-cols-3"} divide-x divide-line text-center`}>
         {[
           { label: "Meetings", value: sum("visits") },
           { label: "Calls", value: sum("calls") },
-          { label: "Texts", value: sum("texts") },
-          { label: "Plan done", value: planned ? `${Math.round((done / planned) * 100)}%` : "—" },
+          { label: "Day plans done", value: planned ? `${Math.round((done / planned) * 100)}%` : "—" },
+          ...(progress ? [{ label: "Week plans met", value: weekPlanned ? `${Math.round((weekDone / weekPlanned) * 100)}%` : "—" }] : []),
         ].map((s) => (
           <div key={s.label} className="px-2 py-3">
             <p className="text-lg font-bold tabular-nums">{s.value}</p>
@@ -78,18 +141,47 @@ export function TeamPerformance({ members, workingDays, today, openFlags = {} }:
             m.pending_requests && `${m.pending_requests} awaiting approval`,
             m.need_priority && `${m.need_priority} need priority`,
           ].filter(Boolean);
-          return (
-            <li key={m.member_id}>
-             <Link href={`/admin/member/${m.member_id}`} className="card block space-y-3 p-4 active:bg-bg">
-              <div className="flex items-center justify-between gap-3">
-                <p className="truncate font-semibold">{m.member_name}</p>
-                <p className="flex shrink-0 items-center gap-1 text-xs text-muted">active {relativeDays(m.last_active, today)} <ChevronRight size={14} /></p>
-              </div>
+          const p = progress?.[m.member_id];
+          const body = (
+            <>
+              {p ? (
+                <div className="flex items-center justify-between gap-2">
+                  <Link href={`/admin/member/${m.member_id}`} className="flex min-w-0 items-center gap-1 font-semibold">
+                    <span className="truncate">{m.member_name}</span> <ChevronRight size={14} className="shrink-0 text-muted" />
+                  </Link>
+                  {p.day && <DayChip day={p.day} />}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3">
+                  <p className="truncate font-semibold">{m.member_name}</p>
+                  <p className="flex shrink-0 items-center gap-1 text-xs text-muted">active {relativeDays(m.last_active, today)} <ChevronRight size={14} /></p>
+                </div>
+              )}
 
-              <div className="grid grid-cols-3 gap-3">
+              {p && (
+                <div className="grid grid-cols-2 gap-2">
+                  {p.day ? (
+                    <PlanMarker label="Today's plan" done={p.day.done} planned={p.day.planned} empty="No plan yet" />
+                  ) : (
+                    <PlanMarker label="Day plans this week" done={m.items_done} planned={m.items_planned} empty="No day plans" />
+                  )}
+                  {p.week ? (
+                    <PlanMarker
+                      label="Week plan"
+                      done={p.week.done}
+                      planned={p.week.planned}
+                      note={p.week.dueSoFar < p.week.planned ? `${p.week.dueSoFar} due by today` : undefined}
+                      empty="No week plan"
+                    />
+                  ) : (
+                    <PlanMarker label="Week plan" done={0} planned={0} empty="Needs database update" />
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
                 <Metric type="visit" label="Meet" value={m.visits} target={m.target_visits * workingDays} />
                 <Metric type="call" label="Call" value={m.calls} target={m.target_calls * workingDays} />
-                <Metric type="text" label="Text" value={m.texts} target={m.target_texts * workingDays} />
               </div>
 
               <p className="text-xs text-muted">
@@ -105,7 +197,26 @@ export function TeamPerformance({ members, workingDays, today, openFlags = {} }:
                 <div><p className={`font-semibold tabular-nums ${m.untouched ? "text-red-700" : ""}`}>{m.untouched}</p><p className="text-[11px] text-muted">Untouched</p></div>
               </div>
               {flags.length > 0 && <p className="text-xs font-medium text-amber-800">{flags.join(" · ")}</p>}
-             </Link>
+
+              {p && (
+                <div className="grid grid-cols-2 gap-2">
+                  <Link href={`/admin/member/${m.member_id}/report?view=day&date=${reportDate ?? today}`} className="btn-secondary min-h-10 text-sm">
+                    <CalendarDays size={16} /> Daily plan
+                  </Link>
+                  <Link href={`/admin/member/${m.member_id}/report?view=week&date=${weekStart ?? today}`} className="btn-secondary min-h-10 text-sm">
+                    <CalendarRange size={16} /> Weekly plan
+                  </Link>
+                </div>
+              )}
+            </>
+          );
+          return (
+            <li key={m.member_id}>
+              {p ? (
+                <div className="card space-y-3 p-4">{body}</div>
+              ) : (
+                <Link href={`/admin/member/${m.member_id}`} className="card block space-y-3 p-4 active:bg-bg">{body}</Link>
+              )}
             </li>
           );
         })}

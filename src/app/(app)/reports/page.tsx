@@ -62,10 +62,9 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
             <p className="text-3xl font-bold tabular-nums">{t.completion ?? 0}%</p>
             <p className="text-xs text-muted">plan completion · {t.daysPlanned} {t.daysPlanned === 1 ? "day" : "days"} planned</p>
           </div>
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 gap-4">
             <Meter label="Meetings" value={t.actual.visit} target={w.targets.visit} />
             <Meter label="Calls" value={t.actual.call} target={w.targets.call} />
-            <Meter label="Texts" value={t.actual.text} target={w.targets.text} />
           </div>
           <p className="text-xs text-muted">Weekly target = daily target × {WORKING_DAYS} working days.</p>
         </section>
@@ -85,8 +84,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                 <th className="px-2 py-2 text-right font-medium">Plan</th>
                 <th className="px-2 py-2 text-right font-medium">Done</th>
                 <th className="px-2 py-2 text-right font-medium">M</th>
-                <th className="px-2 py-2 text-right font-medium">C</th>
-                <th className="px-3 py-2 text-right font-medium">T</th>
+                <th className="px-3 py-2 text-right font-medium">C</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -101,14 +99,13 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                     <td className="px-2 py-2.5 text-right">{d.hasPlan ? p : "—"}</td>
                     <td className="px-2 py-2.5 text-right">{d.hasPlan ? `${dn}${d.completion != null ? ` (${d.completion}%)` : ""}` : "—"}</td>
                     <td className="px-2 py-2.5 text-right">{d.actual.visit}</td>
-                    <td className="px-2 py-2.5 text-right">{d.actual.call}</td>
-                    <td className="px-3 py-2.5 text-right">{d.actual.text}</td>
+                    <td className="px-3 py-2.5 text-right">{d.actual.call}</td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
-          <p className="border-t border-line px-3 py-2 text-[11px] text-muted">M / C / T = meetings, calls and texts actually logged.</p>
+          <p className="border-t border-line px-3 py-2 text-[11px] text-muted">M / C = meetings and calls actually logged.</p>
         </section>
 
         {w.areas.length > 0 && (

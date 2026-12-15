@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/supabase/server";
 import { todayIST } from "@/lib/dates";
-import { activityType, str, uuid, type ActionResult } from "@/lib/validate";
+import { planType, str, uuid, type ActionResult } from "@/lib/validate";
 
 interface PlanItemInput {
   clientId: string;
@@ -21,7 +21,7 @@ export async function confirmPlan(input: { focusArea: string | null; items: Plan
   const items = input.items
     .map((i) => ({
       client_id: uuid(i.clientId),
-      type: activityType(i.type),
+      type: planType(i.type),
       reason: str(i.reason, 300),
       source: i.source === "backlog" || i.source === "suggested" ? i.source : "manual",
     }))
@@ -59,7 +59,7 @@ export async function confirmPlan(input: { focusArea: string | null; items: Plan
 export async function addPlanItem(input: { clientId: string; type: string }): Promise<ActionResult> {
   const { supabase, user } = await requireUser();
   const clientId = uuid(input.clientId);
-  const type = activityType(input.type);
+  const type = planType(input.type);
   if (!clientId || !type) return { error: "Invalid item." };
 
   const { data: plan } = await supabase.from("day_plans").select("id, status").eq("plan_date", todayIST()).maybeSingle();

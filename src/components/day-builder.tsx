@@ -15,7 +15,8 @@ import { Sheet, TYPE_NAMES } from "./log-sheet";
 import { Empty, Meter, TierBadge, TierLegend, TypeIcon, tierStripe } from "./ui";
 
 type Row = Omit<Suggestion, "source"> & { source: Suggestion["source"] | "manual"; selected: boolean };
-const NEXT_TYPE: Record<ActivityType, ActivityType> = { visit: "call", call: "text", text: "visit" };
+const NEXT_TYPE: Record<ActivityType, ActivityType> = { visit: "call", call: "visit", text: "call" };
+const PLAN_TYPES: ActivityType[] = ["visit", "call"];
 
 export function DayBuilder({
   profile,
@@ -69,13 +70,13 @@ export function DayBuilder({
           source: r.source,
         })),
       });
-      if (res.error) setError(res.error);
-      else router.refresh();
+      if (res.error) setError(res.error); // on success the save already refreshes Today
     });
   }
 
   const backlog = rows.filter((r) => r.source === "backlog");
-  const isExtra = (r: Row) => (r.revive || r.nearby) && r.source !== "manual";
+  const weekly = rows.filter((r) => r.weekly && r.source === "suggested").sort((a, b) => (a.type === b.type ? byDistance(a, b) : a.type === "visit" ? -1 : 1));
+  const isExtra = (r: Row) => (r.revive || r.nearby || r.weekly) && r.source !== "manual";
   const revive = rows.filter((r) => r.revive && r.source !== "manual");
   const nearby = rows.filter((r) => r.nearby && r.source !== "manual").sort(byDistance);
   const fresh = rows.filter((r) => r.source !== "backlog" && !isExtra(r));
@@ -103,10 +104,9 @@ export function DayBuilder({
 
       <AreaPicker focusArea={result.focusArea} areas={result.areas} options={options} onChoose={chooseArea} />
 
-      <section className="card grid grid-cols-3 gap-4 p-4">
+      <section className="card grid grid-cols-2 gap-4 p-4">
         <Meter label="Meet" value={counts.visit} target={profile.target_visits} />
         <Meter label="Call" value={counts.call} target={profile.target_calls} />
-        <Meter label="Text" value={counts.text} target={profile.target_texts} />
       </section>
 
       {rows.length > 0 && <TierLegend />}
@@ -121,7 +121,13 @@ export function DayBuilder({
         </Group>
       )}
 
-      {(["visit", "call", "text"] as ActivityType[]).map((t) => {
+      {weekly.length > 0 && (
+        <Group title="From your week plan" hint="You planned these for today. Untick any you can't do.">
+          {weekly.map((r) => <SuggestionRow key={r.clientId} row={r} update={update} />)}
+        </Group>
+      )}
+
+      {PLAN_TYPES.map((t) => {
         const list = visible(fresh.filter((r) => r.type === t));
         if (t === "visit") list.sort(byDistance); // nearest first: a sensible order to go round in
         if (list.length === 0) return null;
@@ -165,8 +171,8 @@ export function DayBuilder({
 
       {adding && (
         <Sheet title="Add to today's plan" onClose={() => setAdding(false)}>
-          <div className="mb-3 grid grid-cols-3 gap-2">
-            {(["visit", "call", "text"] as ActivityType[]).map((t) => (
+          <div className="mb-3 grid grid-cols-2 gap-2">
+            {PLAN_TYPES.map((t) => (
               <button key={t} className="chip justify-center gap-1.5" data-on={addType === t} onClick={() => setAddType(t)}>
                 <TypeIcon type={t} /> {TYPE_NAMES[t]}
               </button>

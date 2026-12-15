@@ -80,7 +80,7 @@ Mobile-first CRM for the sales team: upload a master list, get clients ranked by
 - Each member turns them on per phone under **Me → Reminders** and picks a morning and an evening time.
 - **Morning:** "Build your day: N clients due · N follow-ups". **Evening:** "Close your day: N items still open". The evening reminder is skipped if the day is already closed.
 - **iPhone:** works only once the app is added to the Home Screen (iOS 16.4+). Android Chrome works directly.
-- Sending: `GET /api/cron/reminders` with `Authorization: Bearer $CRON_SECRET` must be called **every 15 minutes** by a scheduler. Each reminder is sent at most once per member per day, and only within 3 hours of its time. Needs `SUPABASE_SERVICE_ROLE_KEY`, `VAPID_PRIVATE_KEY` and `NEXT_PUBLIC_VAPID_PUBLIC_KEY` on the server.
+- Sending: a Supabase job (`send-reminders`, migration 0018) calls `GET /api/cron/reminders` with `Authorization: Bearer $CRON_SECRET` **every 30 minutes**, so reminders arrive up to 30 minutes after the chosen time. The site address and secret are kept in Supabase Vault (`site_url`, `cron_secret`), never in the code. Each reminder is sent at most once per member per day, and only within 3 hours of its time. Needs `SUPABASE_SERVICE_ROLE_KEY`, `VAPID_PRIVATE_KEY` and `NEXT_PUBLIC_VAPID_PUBLIC_KEY` on the server.
 
 ### WhatsApp templates
 - Personal to each member (**Me → My WhatsApp templates**), with 4 starter templates given once.

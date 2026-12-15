@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { CloudOff, RefreshCw, TriangleAlert } from "lucide-react";
 import { OUTBOX_EVENT, discardEntry, flushOutbox, outboxEntries } from "@/lib/offline-queue";
@@ -21,9 +21,28 @@ export function OfflineBar() {
   const [pending, setPending] = useState(0);
   const [failed, setFailed] = useState<{ id: string; error: string }[]>([]);
   const [syncing, setSyncing] = useState(false);
+  // True while a page opened from a saved copy (slow signal) is being replaced with fresh data.
+  const [stale, setStale] = useState(false);
+  const [refreshing, startRefresh] = useTransition();
 
   useEffect(() => {
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+
+    // Opened from a saved copy because the network was slow? Fetch the live data now.
+    const sw = navigator.serviceWorker?.controller;
+    if (sw) {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = (e) => {
+        if (e.data !== true || !navigator.onLine) return;
+        // Guard against a reload loop if a new version of the app forces a full reload.
+        const last = Number(sessionStorage.getItem("stale-refresh") || 0);
+        if (Date.now() - last < 30_000) return;
+        sessionStorage.setItem("stale-refresh", String(Date.now()));
+        setStale(true);
+        startRefresh(() => router.refresh());
+      };
+      sw.postMessage("was-stale", [channel.port2]);
+    }
 
     const refreshCount = async () => {
       const entries = await outboxEntries();
@@ -50,13 +69,15 @@ export function OfflineBar() {
     };
   }, [router]);
 
-  if (online && pending === 0) return null;
+  const updating = stale && refreshing && online;
+  if (online && pending === 0 && !updating) return null;
 
   return (
     <div className={`sticky top-0 z-40 px-4 py-2 text-sm ${online ? "bg-sky-50 text-sky-900" : "bg-slate-800 text-white"}`}>
       <div className="flex items-center gap-2">
-        {online ? <RefreshCw size={15} className={syncing ? "animate-spin" : ""} /> : <CloudOff size={15} />}
+        {online ? <RefreshCw size={15} className={syncing || updating ? "animate-spin" : ""} /> : <CloudOff size={15} />}
         <span className="flex-1">
+          {updating && pending === 0 && "Showing your last saved copy, updating…"}
           {!online && "You're offline. You can still log visits, calls and texts."}
           {pending > 0 && ` ${pending} ${pending === 1 ? "log" : "logs"} saved on this phone${online ? (syncing ? ", syncing…" : ", waiting to sync") : ", will sync when you're back online"}.`}
         </span>

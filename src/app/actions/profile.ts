@@ -13,7 +13,6 @@ export async function saveProfile(_: ActionResult | undefined, form: FormData): 
       full_name: str(form.get("full_name"), 120),
       target_visits: int(form.get("target_visits"), 0, 100) ?? 0,
       target_calls: int(form.get("target_calls"), 0, 200) ?? 0,
-      target_texts: int(form.get("target_texts"), 0, 300) ?? 0,
       contact_every_days: int(form.get("contact_every_days"), 1, 90) ?? 7,
       focus_count: int(form.get("focus_count"), 5, 500) ?? 60,
       stagnant_after_days: int(form.get("stagnant_after_days"), 14, 365) ?? 60,

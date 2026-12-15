@@ -20,6 +20,15 @@ const MANAGEMENT = [
   { href: "/rates", label: "Rates", Icon: Ship },
 ];
 
+/** Empty bar of the same size, shown for the moment before we know which tabs this user gets. */
+export function BottomNavPlaceholder() {
+  return (
+    <nav aria-hidden className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">
+      <div className="h-16" />
+    </nav>
+  );
+}
+
 export function BottomNav({ management = false, unread = 0 }: { management?: boolean; unread?: number }) {
   const path = usePathname();
   const items = management ? MANAGEMENT : SALES;

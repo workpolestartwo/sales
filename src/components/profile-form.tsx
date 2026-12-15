@@ -15,11 +15,10 @@ export function ProfileForm({ profile, management = false }: { profile: Profile;
       {!management && (<>
       <div>
         <p className="label">Daily targets</p>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2">
           {([
             ["target_visits", "Meetings"],
             ["target_calls", "Calls"],
-            ["target_texts", "Texts"],
           ] as const).map(([k, l]) => (
             <label key={k} className="block">
               <span className="mb-1 block text-xs text-muted">{l}</span>

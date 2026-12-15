@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { MessagesSquare } from "lucide-react";
+import { BarChart3, MessagesSquare } from "lucide-react";
 import { getManagementSession } from "@/lib/data";
 import { addDays, todayIST, weekRange } from "@/lib/dates";
 import { WORKING_DAYS } from "@/lib/reports";
@@ -38,6 +38,7 @@ export default async function AdminMemberPage({ params }: { params: Promise<{ id
       <div className="space-y-5 p-4">
         <TeamPerformance members={[member]} workingDays={WORKING_DAYS} today={today} openFlags={{ [id]: openFlags.length }} />
 
+        <Link href={`/admin/member/${id}/report`} className="btn-primary w-full"><BarChart3 size={16} /> Daily &amp; weekly reports</Link>
         <div className="grid grid-cols-2 gap-2">
           <Link href={`/admin/messages/${id}`} className="btn-secondary"><MessagesSquare size={16} /> Message</Link>
           <Link href={`/admin/clients?owner=${id}`} className="btn-secondary">Their clients</Link>

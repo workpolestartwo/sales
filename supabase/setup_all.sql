@@ -1,6 +1,6 @@
 -- Polestar Sales: complete database setup for a NEW Supabase project.
 -- Paste this whole file into the SQL Editor once and run it.
--- Generated from supabase/migrations/0001-0014 (those files remain the source of truth).
+-- Generated from supabase/migrations/0001-0018 (those files remain the source of truth).
 
 
 -- ============================================================================
@@ -1270,3 +1270,224 @@ grant execute on function public.is_admin_user(uuid), public.team_members(), pub
 revoke execute on function public.is_admin_user(uuid), public.team_members(), public.management_members(),
   public.admin_team_performance(date, date), public.admin_member_activity(uuid, date),
   public.admin_client(uuid), public.admin_client_activity(uuid) from anon, public;
+
+-- ============================================================================
+-- 0015_week_plans.sql
+-- ============================================================================
+-- Weekly plans: each salesperson spreads the clients they'll cover this week across Mon–Sat.
+-- Each morning, Build your day starts with that day's clients already ticked.
+-- Each salesperson sees only their own; management sees them through admin_member_report (0016).
+
+create table if not exists public.week_plan_items (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  week_start date not null,   -- the Monday of the week
+  plan_date date not null,    -- the day it is planned for
+  client_id uuid not null references public.clients (id) on delete cascade,
+  type text not null check (type in ('visit', 'call')),
+  created_at timestamptz not null default now(),
+  unique (owner_id, week_start, client_id),
+  check (plan_date between week_start and week_start + 6)
+);
+create index if not exists week_plan_items_owner_date_idx on public.week_plan_items (owner_id, plan_date);
+
+alter table public.week_plan_items enable row level security;
+create policy "own rows" on public.week_plan_items for all
+  using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+
+grant select, insert, update, delete on public.week_plan_items to authenticated;
+revoke all on public.week_plan_items from anon;
+
+-- ============================================================================
+-- 0016_admin_reports.sql
+-- ============================================================================
+-- Management reports: each salesperson's daily report (plan vs what they did, once they end
+-- their day) and how their day plans and work compare with their week plan.
+-- Needs 0015 (week plans). Read-only; management accounts only (is_admin()). Safe to run again.
+
+-- Everything needed for one salesperson's daily and weekly reports, in the same shapes the
+-- app's own report code reads for a salesperson (see src/lib/reports.ts).
+create or replace function public.admin_member_report(p_member uuid, p_start date, p_end date)
+returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_admin() or p_end < p_start or p_end - p_start > 62 then
+    return null;
+  end if;
+  return jsonb_build_object(
+    'plans', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', d.id, 'plan_date', d.plan_date, 'status', d.status, 'auto_closed', d.auto_closed,
+        'focus_area', d.focus_area, 'closed_at', d.closed_at))
+      from day_plans d
+      where d.owner_id = p_member and d.plan_date between p_start and p_end), '[]'::jsonb),
+    'items', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', i.id, 'type', i.type, 'status', i.status, 'added_after_confirm', i.added_after_confirm, 'plan_id', i.plan_id,
+        'client_id', i.client_id, 'reason', i.reason,
+        'clients', case when c.id is null then null else jsonb_build_object('company', c.company, 'tier', c.tier, 'area', c.area) end,
+        'day_plans', jsonb_build_object('plan_date', d.plan_date)) order by i.created_at)
+      from plan_items i
+      join day_plans d on d.id = i.plan_id
+      left join clients c on c.id = i.client_id
+      where d.owner_id = p_member and d.plan_date between p_start and p_end), '[]'::jsonb),
+    'acts', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'type', x.type, 'outcome', x.outcome, 'plan_item_id', x.plan_item_id, 'is_cold', x.is_cold,
+        'follow_up_date', x.follow_up_date, 'field_visit_id', x.field_visit_id, 'activity_date', x.activity_date,
+        'client_id', x.client_id, 'notes', x.notes, 'created_at', x.created_at,
+        'company', c.company, 'tier', c.tier) order by x.created_at)
+      from activities x
+      left join clients c on c.id = x.client_id
+      where x.owner_id = p_member and x.activity_date between p_start and p_end), '[]'::jsonb),
+    'clients', coalesce((
+      select jsonb_agg(jsonb_build_object('created_at', c.created_at, 'source', c.source))
+      from clients c
+      where c.owner_id = p_member
+        and (c.created_at at time zone 'Asia/Kolkata')::date between p_start and p_end), '[]'::jsonb),
+    'visits', coalesce((
+      select jsonb_agg(jsonb_build_object('id', v.id, 'visit_date', v.visit_date, 'area', v.area))
+      from field_visits v
+      where v.owner_id = p_member and v.visit_date between p_start and p_end), '[]'::jsonb),
+    'week', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'plan_date', w.plan_date, 'type', w.type, 'client_id', w.client_id,
+        'company', c.company, 'tier', c.tier, 'area', c.area) order by w.plan_date)
+      from week_plan_items w
+      join clients c on c.id = w.client_id
+      where w.owner_id = p_member and w.plan_date between p_start and p_end), '[]'::jsonb)
+  );
+end $$;
+
+-- One line per salesperson for one day: did they plan, how far they got, did they end the day.
+create or replace function public.admin_team_day(p_date date)
+returns table (member_id uuid, member_name text, plan_status text, auto_closed boolean, closed_at timestamptz,
+               items_planned int, items_done int, week_planned int, visits int, calls int)
+language sql stable security definer set search_path = public as $$
+  select p.id, coalesce(nullif(btrim(p.full_name), ''), 'Unnamed member'),
+         d.status, coalesce(d.auto_closed, false), d.closed_at,
+         (select count(*)::int from plan_items i where i.plan_id = d.id and i.status <> 'dropped'),
+         (select count(*)::int from plan_items i where i.plan_id = d.id and i.status = 'done'),
+         (select count(*)::int from week_plan_items w where w.owner_id = p.id and w.plan_date = p_date),
+         (select count(*)::int from activities x where x.owner_id = p.id and x.activity_date = p_date and x.type = 'visit'),
+         (select count(*)::int from activities x where x.owner_id = p.id and x.activity_date = p_date and x.type = 'call')
+  from profiles p
+  left join day_plans d on d.owner_id = p.id and d.plan_date = p_date
+  where public.is_admin() and p.role <> 'admin'
+  order by 2
+$$;
+
+-- Week plan progress per salesperson: clients in the week plan, how many were contacted
+-- during the week, and how many were planned for days up to p_today.
+create or replace function public.admin_team_week_plan(p_start date, p_end date, p_today date)
+returns table (member_id uuid, planned int, done int, due_so_far int)
+language sql stable security definer set search_path = public as $$
+  select p.id,
+    (select count(*)::int from week_plan_items w where w.owner_id = p.id and w.plan_date between p_start and p_end),
+    (select count(*)::int from week_plan_items w where w.owner_id = p.id and w.plan_date between p_start and p_end
+       and exists (select 1 from activities x where x.owner_id = p.id and x.client_id = w.client_id
+                   and x.activity_date between p_start and p_end)),
+    (select count(*)::int from week_plan_items w where w.owner_id = p.id and w.plan_date between p_start and least(p_end, p_today))
+  from profiles p
+  where public.is_admin() and p.role <> 'admin'
+$$;
+
+grant execute on function public.admin_member_report(uuid, date, date), public.admin_team_day(date),
+  public.admin_team_week_plan(date, date, date) to authenticated;
+revoke execute on function public.admin_member_report(uuid, date, date), public.admin_team_day(date),
+  public.admin_team_week_plan(date, date, date) from anon, public;
+
+-- ============================================================================
+-- 0017_end_of_day.sql
+-- ============================================================================
+-- Days end at 11:59 pm (India time) for anyone who didn't tap "End my day".
+-- A nightly job inside the database closes every open day plan; unfinished items become
+-- 'missed' (so they come back first in the next plan) and the day is marked auto_closed.
+-- The day's closing time is recorded as 11:59 pm of that day, whenever it actually ran.
+-- Safe to run again.
+
+-- Closes every open plan dated on or before p_day, for all salespeople.
+create or replace function public.close_open_days(p_day date)
+returns int
+language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  update plan_items pi set status = 'missed'
+  from day_plans dp
+  where pi.plan_id = dp.id and dp.plan_date <= p_day and dp.status <> 'closed' and pi.status = 'planned';
+
+  update day_plans
+  set status = 'closed', auto_closed = true,
+      closed_at = (plan_date + time '23:59') at time zone 'Asia/Kolkata'
+  where plan_date <= p_day and status <> 'closed';
+  get diagnostics n = row_count;
+  return n;
+end $$;
+-- Only the scheduler (database owner) runs it, never the app's users.
+revoke execute on function public.close_open_days(date) from anon, authenticated, public;
+
+-- Backup: if the nightly job ever misses a day, opening the app still closes old days,
+-- now also stamped 11:59 pm of the day they belong to.
+create or replace function public.close_stale_plans(p_today date)
+returns void language plpgsql security invoker set search_path = public as $$
+begin
+  update plan_items pi set status = 'missed'
+  from day_plans dp
+  where pi.plan_id = dp.id and dp.owner_id = auth.uid()
+    and dp.plan_date < p_today and dp.status <> 'closed' and pi.status = 'planned';
+
+  update day_plans
+  set status = 'closed', auto_closed = true,
+      closed_at = (plan_date + time '23:59') at time zone 'Asia/Kolkata'
+  where owner_id = auth.uid() and plan_date < p_today and status <> 'closed';
+end $$;
+
+-- The schedule: 23:59 India time = 18:29 UTC, every day.
+-- If this line fails, turn on "Cron" under Supabase -> Integrations, then run this file again.
+create extension if not exists pg_cron;
+select cron.schedule(
+  'close-open-days',
+  '29 18 * * *',
+  $$select public.close_open_days((now() at time zone 'Asia/Kolkata')::date)$$
+);
+
+-- ============================================================================
+-- 0018_reminder_job.sql
+-- ============================================================================
+-- Morning and evening reminders: every 30 minutes the database calls the app's reminder
+-- sender (/api/cron/reminders). The app then sends each salesperson whose reminder time has
+-- come up their one reminder; each person gets at most one morning and one evening a day.
+-- Safe to run again.
+--
+-- ONE-TIME SETUP, run separately in the SQL Editor (kept out of this file so the secret
+-- never goes into git):
+--   select vault.create_secret('https://YOUR-LIVE-SITE', 'site_url');
+--   select vault.create_secret('<the CRON_SECRET value set in Vercel>', 'cron_secret');
+-- Until both exist, the job runs but does nothing.
+-- If either line fails, turn on "Vault" under Supabase -> Integrations and run it again.
+
+create extension if not exists pg_net;   -- lets the database make web requests
+create extension if not exists pg_cron;  -- schedules (also used by 0017)
+
+create or replace function public.ping_reminders()
+returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_url text;
+  v_secret text;
+begin
+  select decrypted_secret into v_url from vault.decrypted_secrets where name = 'site_url';
+  select decrypted_secret into v_secret from vault.decrypted_secrets where name = 'cron_secret';
+  if v_url is null or v_secret is null then
+    return;
+  end if;
+  perform net.http_get(
+    url := rtrim(v_url, '/') || '/api/cron/reminders',
+    headers := jsonb_build_object('Authorization', 'Bearer ' || v_secret),
+    timeout_milliseconds := 30000
+  );
+end $$;
+revoke execute on function public.ping_reminders() from anon, authenticated, public;
+
+-- Every 30 minutes, on the hour and half hour.
+select cron.schedule('send-reminders', '*/30 * * * *', $$select public.ping_reminders()$$);

@@ -27,6 +27,11 @@ export function activityType(v: unknown): ActivityType | null {
   return TYPES.includes(v as ActivityType) ? (v as ActivityType) : null;
 }
 
+/** Day plans hold meetings and calls only; texts are logged but never planned. */
+export function planType(v: unknown): "visit" | "call" | null {
+  return v === "visit" || v === "call" ? v : null;
+}
+
 const OUTCOMES: Outcome[] = ["interested", "follow_up", "not_reachable", "not_interested", "converted", "met", "new_lead"];
 export function outcome(v: unknown): Outcome | null {
   return OUTCOMES.includes(v as Outcome) ? (v as Outcome) : null;

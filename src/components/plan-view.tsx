@@ -5,10 +5,9 @@ import { useRouter } from "next/navigation";
 import { CheckCircle2, MapPin, MessageCircle, Moon, Phone, Plus, Undo2, X } from "lucide-react";
 import { areaDistance, mapsLink } from "@/lib/areas";
 import { addPlanItem, closeDay, setItemDropped } from "@/app/actions/plan";
-import type { ClientOption } from "@/lib/data";
 import type { ActivityType, PlanItem, Profile } from "@/lib/types";
 import { OUTCOME_LABELS, type Outcome } from "@/lib/types";
-import { ClientPicker } from "./client-picker";
+import { LazyClientPicker } from "./lazy-client-picker";
 import { LogSheet, Sheet, TYPE_NAMES, type LogTarget } from "./log-sheet";
 import { Meter, TierBadge, TypeIcon, telHref, tierStripe } from "./ui";
 import { WhatsAppSheet, type WaTarget } from "./whatsapp-sheet";
@@ -25,7 +24,6 @@ export function PlanView({
   items,
   unplanned,
   actual,
-  options,
 }: {
   today: string;
   focusArea: string | null;
@@ -33,7 +31,6 @@ export function PlanView({
   items: PlanItem[];
   unplanned: Unplanned[];
   actual: Record<ActivityType, number>;
-  options: ClientOption[];
 }) {
   const router = useRouter();
   const [logging, setLogging] = useState<LogTarget | null>(null);
@@ -44,7 +41,7 @@ export function PlanView({
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
 
-  // Visits first, nearest to today's area first (a sensible route), then calls and texts.
+  // Visits first, nearest to today's area first (a sensible route), then calls.
   const todo = items
     .filter((i) => i.status === "planned")
     .map((i) => ({ i, d: i.type === "visit" ? areaDistance(focusArea, i.clients?.area) ?? 99 : 999 }))
@@ -60,7 +57,7 @@ export function PlanView({
     start(async () => {
       const res = await fn();
       if (res.error) setError(res.error);
-      else { setError(null); router.refresh(); }
+      else setError(null); // the save already refreshes Today (revalidatePath)
     });
 
   return (
@@ -73,17 +70,16 @@ export function PlanView({
           </div>
           <button className="btn-secondary min-h-9 text-xs" onClick={() => setAdding(true)}><Plus size={14} /> Add</button>
         </div>
-        <div className="grid grid-cols-3 gap-4">
+        <div className="grid grid-cols-2 gap-4">
           <Meter label="Met" value={actual.visit} target={profile.target_visits} />
           <Meter label="Called" value={actual.call} target={profile.target_calls} />
-          <Meter label="Texted" value={actual.text} target={profile.target_texts} />
         </div>
       </section>
 
       {evening && todo.length > 0 && (
         <div className="flex items-center gap-3 rounded-2xl bg-amber-50 p-4 text-sm text-amber-900">
           <Moon size={18} className="shrink-0" />
-          <p className="flex-1">Wrapping up? Log what you did, then end your day.</p>
+          <p className="flex-1">Wrapping up? Log what you did, then end your day. If you don&apos;t, it ends on its own at 11:59 pm.</p>
         </div>
       )}
 
@@ -196,15 +192,14 @@ export function PlanView({
 
       {adding && (
         <Sheet title="Add to today's plan" onClose={() => setAdding(false)}>
-          <div className="mb-3 grid grid-cols-3 gap-2">
-            {(["visit", "call", "text"] as ActivityType[]).map((t) => (
+          <div className="mb-3 grid grid-cols-2 gap-2">
+            {(["visit", "call"] as ActivityType[]).map((t) => (
               <button key={t} className="chip justify-center gap-1.5" data-on={addType === t} onClick={() => setAddType(t)}>
                 <TypeIcon type={t} /> {TYPE_NAMES[t]}
               </button>
             ))}
           </div>
-          <ClientPicker
-            options={options}
+          <LazyClientPicker
             exclude={items.filter((i) => i.status !== "dropped").map((i) => i.client_id!).filter(Boolean)}
             onPick={(c) => { setAdding(false); run(() => addPlanItem({ clientId: c.id, type: addType })); }}
           />

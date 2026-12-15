@@ -19,6 +19,8 @@ export interface Suggestion {
   revive?: boolean;
   /** Not due, but in/near today's field area. Never pre-selected. */
   nearby?: boolean;
+  /** Put on today in the member's week plan. Always pre-selected, channel as planned. */
+  weekly?: boolean;
   /** Distance from today's field area, for ordering visits. */
   distanceKm?: number;
 }
@@ -33,7 +35,8 @@ export interface SuggestionResult {
 }
 
 const TIER_WEIGHT: Record<Tier, number> = { A: 3, B: 2, C: 1 };
-const DEFAULT_CHANNEL: Record<Tier, ActivityType> = { A: "visit", B: "call", C: "text" };
+// Texts are never planned: they are logged when they happen, but plans hold meetings and calls.
+const DEFAULT_CHANNEL: Record<Tier, ActivityType> = { A: "visit", B: "call", C: "call" };
 const UPGRADE: Record<ActivityType, ActivityType> = { text: "call", call: "visit", visit: "visit" };
 
 type ClientRow = Pick<
@@ -62,7 +65,7 @@ export async function buildSuggestions(
   const backlogSince = addDays(today, -14);
 
   const stagnantBefore = addDays(today, -(profile.stagnant_after_days ?? 60));
-  const [{ data: due }, { data: missed }, { data: stagnant }, { data: around }] = await Promise.all([
+  const [{ data: due }, { data: missed }, { data: stagnant }, { data: around }, { data: weekPicks }] = await Promise.all([
     supabase
       .from("clients")
       .select("id, company, contact_person, phone, area, tier, status, next_due_date, next_follow_up, last_contact_date, last_meeting_date")
@@ -96,6 +99,12 @@ export async function buildSuggestions(
       .or(`last_meeting_date.is.null,last_meeting_date.lt.${addDays(today, -14)}`)
       .order("value_score", { ascending: false })
       .limit(3000),
+    // Today's share of the week plan (empty if the member hasn't planned the week,
+    // or if migration 0015 hasn't been run yet).
+    supabase
+      .from("week_plan_items")
+      .select("type, clients!inner(id, company, contact_person, phone, area, tier, status, next_due_date, next_follow_up, last_contact_date, last_meeting_date)")
+      .eq("plan_date", today),
   ]);
 
   // ---- Backlog ------------------------------------------------------------
@@ -108,6 +117,7 @@ export async function buildSuggestions(
   }[]) {
     const c = row.clients;
     if (c.status === "lost") continue;
+    const type: ActivityType = row.type === "text" ? "call" : row.type; // older plans had texts
     const planDate = row.day_plans.plan_date;
     // Contacted since it was missed? Then it is no longer backlog.
     if (c.last_contact_date && c.last_contact_date >= planDate) continue;
@@ -116,10 +126,10 @@ export async function buildSuggestions(
       existing.misses += 1;
       if (planDate > existing.lastPlanned) {
         existing.lastPlanned = planDate;
-        existing.type = row.type;
+        existing.type = type;
       }
     } else {
-      backlog.set(c.id, { client: c, type: row.type, misses: 1, lastPlanned: planDate });
+      backlog.set(c.id, { client: c, type, misses: 1, lastPlanned: planDate });
     }
   }
 
@@ -142,7 +152,7 @@ export async function buildSuggestions(
     const overdue = daysBetween(c.next_due_date, today); // >0 overdue, <0 upcoming
     const lastTouch = maxDate(c.last_contact_date, c.last_meeting_date);
     let type: ActivityType = c.status === "prospect" ? "call" : DEFAULT_CHANNEL[c.tier];
-    // Overdue by more than a full contact cycle: step up the channel (text → call → meet).
+    // Overdue by more than a full contact cycle: step up the channel (call → meet).
     if (overdue > (profile.contact_every_days ?? 7)) type = UPGRADE[type];
 
     let reason: string;
@@ -168,6 +178,20 @@ export async function buildSuggestions(
       recommended: false,
       rank: TIER_WEIGHT[c.tier] * 10 + Math.max(-5, Math.min(overdue, 60)) + (c.next_follow_up && c.next_follow_up <= today ? 25 : 0),
     });
+  }
+
+  // ---- Week plan: today's clients from the member's own week plan ----------
+  for (const w of (weekPicks ?? []) as unknown as { type: "visit" | "call"; clients: ClientRow }[]) {
+    const c = w.clients;
+    if (c.status === "lost") continue;
+    const existing = all.find((s) => s.clientId === c.id);
+    if (existing) {
+      existing.weekly = true;
+      existing.type = w.type;
+      existing.reason = `In your week plan · ${existing.reason}`;
+    } else {
+      all.push({ ...base(c), type: w.type, source: "suggested", missCount: 0, reason: "In your week plan", recommended: false, weekly: true, rank: 900 });
+    }
   }
 
   // ---- Revive: a few high-value untouched clients, offered but not ticked --
@@ -200,13 +224,27 @@ export async function buildSuggestions(
     areaScore.set(key, entry);
   }
   const areas = [...areaScore.values()].sort((a, b) => b.score - a.score);
-  const focusArea = requestedArea?.trim() || areas[0]?.area || null;
+  // The area most of today's week-plan meetings are in wins over the busiest area.
+  const weekAreas = new Map<string, { area: string; count: number }>();
+  for (const s of all) {
+    const key = areaKey(s.area);
+    if (!s.weekly || s.type !== "visit" || !key) continue;
+    const e = weekAreas.get(key) ?? { area: s.area!.trim(), count: 0 };
+    e.count++;
+    weekAreas.set(key, e);
+  }
+  const weekArea = [...weekAreas.values()].sort((a, b) => b.count - a.count)[0]?.area;
+  const focusArea = requestedArea?.trim() || weekArea || areas[0]?.area || null;
 
   // Visits in the focus area or a nearby one stay visits (ordered by distance);
   // anything further away becomes a call for today.
   for (const s of all) {
     if (s.type !== "visit" || s.source === "backlog") continue;
     const d = nearbyDistance(focusArea, s.area);
+    if (s.weekly) { // planned as a meeting for today: keep it, just order by distance
+      if (d != null) s.distanceKm = d;
+      continue;
+    }
     if (d == null) {
       s.type = "call";
       s.reason += " · not near today's area, call instead";
@@ -246,11 +284,17 @@ export async function buildSuggestions(
   const caps: Record<ActivityType, number> = {
     visit: profile.target_visits,
     call: profile.target_calls,
-    text: profile.target_texts,
+    text: 0,
   };
   const used: Record<ActivityType, number> = { visit: 0, call: 0, text: 0 };
+  // Week-plan picks are always ticked and use up the targets first.
   for (const s of all) {
-    if (s.revive || s.nearby) continue;
+    if (!s.weekly) continue;
+    s.recommended = true;
+    used[s.type] += 1;
+  }
+  for (const s of all) {
+    if (s.revive || s.nearby || s.weekly) continue;
     if (used[s.type] < caps[s.type]) {
       s.recommended = true;
       used[s.type] += 1;

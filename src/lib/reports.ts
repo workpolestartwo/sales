@@ -27,8 +27,17 @@ export interface DaySummary {
   missedItems: { company: string; type: ActivityType; tier: Tier }[];
 }
 
-interface ItemRow { type: ActivityType; status: ItemStatus; added_after_confirm: boolean; plan_id: string; clients: { company: string; tier: Tier } | null }
-interface ActRow { type: ActivityType; outcome: Outcome; plan_item_id: string | null; is_cold: boolean; follow_up_date: string | null; field_visit_id: string | null; activity_date: string; client_id: string | null }
+export interface ItemRow { id?: string; type: ActivityType; status: ItemStatus; added_after_confirm: boolean; plan_id: string; client_id?: string | null; reason?: string | null; clients: { company: string; tier: Tier; area?: string | null } | null }
+export interface ActRow { type: ActivityType; outcome: Outcome; plan_item_id: string | null; is_cold: boolean; follow_up_date: string | null; field_visit_id: string | null; activity_date: string; client_id: string | null; notes?: string | null; created_at?: string; company?: string | null; tier?: Tier | null }
+
+/** Raw rows behind the daily and weekly reports, for a member's own reports or management's view of one. */
+export interface ReportData {
+  plans: { id: string; plan_date: string; status: DaySummary["planStatus"]; auto_closed: boolean; focus_area: string | null; closed_at?: string | null }[];
+  items: ItemRow[];
+  acts: ActRow[];
+  clients: { created_at: string; source: string }[];
+  visits: { id: string; visit_date: string; area: string }[];
+}
 
 /** IST day boundaries as timestamps, for created_at comparisons. */
 function istRange(start: string, endInclusive: string) {
@@ -36,7 +45,7 @@ function istRange(start: string, endInclusive: string) {
 }
 
 /** Fetches everything needed for one or more days in a few queries. */
-async function load(supabase: SupabaseClient, start: string, end: string) {
+async function load(supabase: SupabaseClient, start: string, end: string): Promise<ReportData> {
   const r = istRange(start, end);
   const [plans, items, acts, clients, visits] = await Promise.all([
     supabase.from("day_plans").select("id, plan_date, status, auto_closed, focus_area").gte("plan_date", start).lte("plan_date", end),
@@ -66,7 +75,7 @@ function istDate(ts: string) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(ts));
 }
 
-function summarise(date: string, d: Awaited<ReturnType<typeof load>>): DaySummary {
+export function summarise(date: string, d: ReportData): DaySummary {
   const plan = d.plans.find((p) => p.plan_date === date) ?? null;
   const items = plan ? d.items.filter((i) => i.plan_id === plan.id) : [];
   const acts = d.acts.filter((a) => a.activity_date === date);
@@ -138,8 +147,12 @@ export interface WeekSummary {
 export const WORKING_DAYS = 6;
 
 export async function getWeekSummary(supabase: SupabaseClient, start: string, profile: Profile, upTo: string): Promise<WeekSummary> {
+  return buildWeekSummary(start, await load(supabase, start, addDays(start, 6)), profile, upTo);
+}
+
+/** Week roll-up from already-loaded rows (also used for management's view of a member). */
+export function buildWeekSummary(start: string, data: ReportData, profile: Pick<Profile, "target_visits" | "target_calls">, upTo: string): WeekSummary {
   const end = addDays(start, 6);
-  const data = await load(supabase, start, end);
   const days: DaySummary[] = [];
   for (let i = 0; i < 7; i++) {
     const date = addDays(start, i);
@@ -168,7 +181,7 @@ export async function getWeekSummary(supabase: SupabaseClient, start: string, pr
       completion: tp ? Math.round((td / tp) * 100) : null,
       daysPlanned: days.filter((d) => d.hasPlan).length,
     },
-    targets: { visit: profile.target_visits * WORKING_DAYS, call: profile.target_calls * WORKING_DAYS, text: profile.target_texts * WORKING_DAYS },
+    targets: { visit: profile.target_visits * WORKING_DAYS, call: profile.target_calls * WORKING_DAYS, text: 0 },
     areas: [...areaMap].map(([area, visits]) => ({ area, visits })).sort((a, b) => b.visits - a.visits),
     oftenMissed: [...missMap].filter(([, n]) => n >= 2).map(([company, times]) => ({ company, times })).sort((a, b) => b.times - a.times),
   };

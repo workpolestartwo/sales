@@ -7,6 +7,8 @@ import { DayBuilder } from "@/components/day-builder";
 import { PlanView } from "@/components/plan-view";
 import { DaySummaryCard } from "@/components/day-summary";
 import { ReopenButton } from "@/components/reopen-button";
+import Link from "next/link";
+import { CalendarRange } from "lucide-react";
 import { PageHeader } from "@/components/ui";
 import { InboxBanners } from "@/components/inbox-banners";
 
@@ -17,23 +19,28 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   const { supabase, profile } = await getSalesSession();
   const today = todayIST();
   const title = formatDate(today, { weekday: "long", day: "numeric", month: "short" });
+  const weekButton = (
+    <Link href="/week" className="btn-secondary min-h-10 px-3 text-xs" aria-label="Plan your week">
+      <CalendarRange size={16} /> Week
+    </Link>
+  );
 
   // First visit of the day: close yesterday's plans (unfinished items become backlog) and
   // re-score clients. A no-op on later visits. Runs alongside the other lookups.
-  const [, { data: plan }, options] = await Promise.all([
+  const [, { data: plan }] = await Promise.all([
     supabase.rpc("start_day", { p_today: today }),
     supabase.from("day_plans").select("*").eq("plan_date", today).maybeSingle(),
-    getClientOptions(),
   ]);
 
   if (!plan || plan.status === "draft") {
-    const [result, yesterday] = await Promise.all([
+    const [result, yesterday, options] = await Promise.all([
       buildSuggestions(supabase, today, profile, area),
       getDaySummary(supabase, addDays(today, -1)),
+      getClientOptions(), // the area picker needs every client's area
     ]);
     return (
       <>
-        <PageHeader title="Build your day" subtitle={title} />
+        <PageHeader title="Build your day" subtitle={title} action={weekButton} />
         <div className="px-4 pt-4 empty:hidden"><InboxBanners /></div>
         <DayBuilder key={result.focusArea ?? "none"} profile={profile} result={result} yesterday={yesterday.hasPlan ? yesterday : null} options={options} />
       </>
@@ -44,7 +51,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
     const summary = await getDaySummary(supabase, today);
     return (
       <>
-        <PageHeader title="Day closed" subtitle={title} />
+        <PageHeader title="Day closed" subtitle={title} action={weekButton} />
         <div className="space-y-4 p-4">
           <InboxBanners />
           <DaySummaryCard summary={summary} profile={profile} />
@@ -78,7 +85,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
 
   return (
     <>
-      <PageHeader title="Today" subtitle={`${title}${plan.focus_area ? ` · ${plan.focus_area}` : ""}`} />
+      <PageHeader title="Today" subtitle={`${title}${plan.focus_area ? ` · ${plan.focus_area}` : ""}`} action={weekButton} />
       <div className="px-4 pt-4 empty:hidden"><InboxBanners /></div>
       <PlanView
         today={today}
@@ -87,7 +94,6 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
         items={(items ?? []) as PlanItem[]}
         unplanned={(unplanned ?? []) as unknown as { id: string; type: "visit" | "call" | "text"; outcome: string; clients: { company: string } | null }[]}
         actual={actual}
-        options={options}
       />
     </>
   );

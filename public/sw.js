@@ -1,13 +1,18 @@
 // Polestar Sales service worker
-// 1. Offline: pages are fetched from the network first and kept as a fallback, so the
-//    app still opens (with the last data seen) when there's no signal.
+// 1. Offline / slow signal: pages are fetched from the network first and kept as a fallback,
+//    so the app still opens (with the last data seen) when there's no signal. Opening a page
+//    never waits on the network for more than NAV_TIMEOUT if a saved copy exists; the page is
+//    then told it's showing a saved copy and refreshes itself once the network answers.
 // 2. Push: shows reminder notifications and opens the right screen when tapped.
 
-const VERSION = "v1";
+const VERSION = "v1"; // bump only to throw away saved pages and assets
 const PAGES = `pages-${VERSION}`;
 const STATIC = `static-${VERSION}`;
 // On localhost, skip offline caching so development reloads aren't affected (push still works).
 const DEV = self.location.hostname === "localhost" || self.location.hostname === "127.0.0.1";
+const NAV_TIMEOUT = 3000;
+// Windows that were opened from a saved copy, so they know to refresh (see "was-stale").
+const staleClients = new Set();
 
 self.addEventListener("install", () => self.skipWaiting());
 
@@ -42,10 +47,35 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Pages and in-app navigation data: network first, last copy as fallback.
-  const isPage = req.mode === "navigate";
-  const isRsc = req.headers.get("RSC") === "1";
-  if (!isPage && !isRsc) return;
+  // Opening a page: network first, but a saved copy wins if the network is slow.
+  if (req.mode === "navigate") {
+    const network = fetch(req).then((res) => {
+      if (res.ok && !res.redirected) {
+        const copy = res.clone();
+        event.waitUntil(caches.open(PAGES).then((c) => c.put(req, copy)));
+      }
+      return res;
+    });
+    event.waitUntil(network.catch(() => {}));
+    event.respondWith((async () => {
+      const cached = await caches.match(req);
+      if (!cached) {
+        return network.catch(async () => {
+          const page = await caches.match(url.pathname, { ignoreSearch: true });
+          return page || new Response(OFFLINE_HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+        });
+      }
+      const timeout = new Promise((resolve) => setTimeout(() => resolve(null), NAV_TIMEOUT));
+      const fresh = await Promise.race([network.catch(() => null), timeout]);
+      if (fresh) return fresh;
+      if (event.resultingClientId) staleClients.add(event.resultingClientId);
+      return cached;
+    })());
+    return;
+  }
+
+  // In-app navigation data: network first, last copy as fallback.
+  if (req.headers.get("RSC") !== "1") return;
 
   event.respondWith(
     fetch(req)
@@ -55,16 +85,20 @@ self.addEventListener("fetch", (event) => {
       })
       .catch(async () => {
         const hit = await caches.match(req);
-        if (hit) return hit;
-        if (isRsc) return Response.error(); // makes the app fall back to a full page load
-        const page = await caches.match(url.pathname, { ignoreSearch: true });
-        return page || new Response(OFFLINE_HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+        return hit || Response.error(); // an error makes the app fall back to a full page load
       }),
   );
 });
 
 // Signing out clears saved pages so the next person on this phone can't see them.
 self.addEventListener("message", (event) => {
+  // A page asks, once it has loaded, whether it was opened from a saved copy.
+  if (event.data === "was-stale" && event.ports[0]) {
+    const id = event.source && event.source.id;
+    event.ports[0].postMessage(staleClients.has(id));
+    staleClients.delete(id);
+    return;
+  }
   if (event.data === "clear-cache") {
     event.waitUntil(caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))));
   }
