@@ -6,7 +6,7 @@ import { CloudOff, RefreshCw, TriangleAlert } from "lucide-react";
 import { OUTBOX_EVENT, discardEntry, flushOutbox, outboxEntries } from "@/lib/offline-queue";
 
 /**
- * Registers the service worker, shows when the phone is offline or has logs
+ * Shows when the phone is offline or has logs
  * waiting to sync, and sends them automatically when the connection returns.
  */
 function subscribeOnline(cb: () => void) {
@@ -26,8 +26,6 @@ export function OfflineBar() {
   const [refreshing, startRefresh] = useTransition();
 
   useEffect(() => {
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-
     // Opened from a saved copy because the network was slow? Fetch the live data now.
     const sw = navigator.serviceWorker?.controller;
     if (sw) {

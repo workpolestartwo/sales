@@ -5,6 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "Polestar Sales",
     short_name: "Polestar",
     description: "Daily plan, clients, rates and reporting for the sales team.",
+    id: "/",
     start_url: "/today",
     scope: "/",
     display: "standalone",
