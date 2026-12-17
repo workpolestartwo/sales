@@ -2,14 +2,14 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, MapPin, MessageCircle, Moon, Phone, Plus, Undo2, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, MapPin, MessageCircle, Moon, Phone, Plus, Undo2, X } from "lucide-react";
 import { areaDistance, mapsLink } from "@/lib/areas";
 import { addPlanItem, closeDay, setItemDropped } from "@/app/actions/plan";
 import type { ActivityType, PlanItem, Profile } from "@/lib/types";
 import { OUTCOME_LABELS, type Outcome } from "@/lib/types";
 import { LazyClientPicker } from "./lazy-client-picker";
 import { LogSheet, Sheet, TYPE_NAMES, type LogTarget } from "./log-sheet";
-import { Meter, TierBadge, TypeIcon, telHref, tierStripe } from "./ui";
+import { Meter, TierBadge, TypeIcon, telHref } from "./ui";
 import { WhatsAppSheet, type WaTarget } from "./whatsapp-sheet";
 
 // Equal-width actions with the icon above the label, so all four fit on a narrow phone.
@@ -94,34 +94,43 @@ export function PlanView({
             {todo.map((i) => {
               const c = i.clients;
               return (
-                <li key={i.id} className={`px-3 py-3 ${tierStripe(c?.tier)}`}>
-                  <div className="flex items-center gap-3">
-                    {c && <TierBadge tier={c.tier} />}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold">{c?.company ?? "Client"}</p>
-                      <p className="truncate text-xs text-muted">{TYPE_NAMES[i.type]}{c?.area ? ` · ${c.area}` : ""}</p>
-                      {i.reason && <p className="line-clamp-2 text-xs text-muted">{i.reason}</p>}
+                <li key={i.id}>
+                  <details name="plan-item" className="group">
+                    <summary className="flex min-h-14 cursor-pointer list-none items-center gap-3 px-4 py-3 active:bg-bg [&::-webkit-details-marker]:hidden">
+                      <span className="shrink-0 text-muted" role="img" aria-label={TYPE_NAMES[i.type]}><TypeIcon type={i.type} /></span>
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold">{c?.company ?? "Client"}</span>
+                      {c?.area && <span className="max-w-[40%] shrink-0 truncate text-right text-xs text-muted">{c.area}</span>}
+                      <ChevronDown size={18} className="shrink-0 text-muted transition-transform group-open:rotate-180" />
+                    </summary>
+                    <div className="border-t border-line bg-bg/50 p-4">
+                      <div className="flex items-center gap-3">
+                        {c && <TierBadge tier={c.tier} />}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-medium">{TYPE_NAMES[i.type]}</p>
+                          {i.reason && <p className="text-xs text-muted">{i.reason}</p>}
+                        </div>
+                        <button aria-label="Drop from plan" className="grid size-9 place-items-center rounded-full text-muted" disabled={pending} onClick={() => run(() => setItemDropped(i.id, true))}>
+                          <X size={16} />
+                        </button>
+                      </div>
+                      <div className="mt-3 flex gap-1.5">
+                        {i.type === "visit" && c && (
+                          <a href={mapsLink([c.company, c.address, c.area])} target="_blank" rel="noreferrer" className={`btn-secondary ${ACTION}`} aria-label="Open in Google Maps">
+                            <MapPin size={16} /> Map
+                          </a>
+                        )}
+                        {c?.phone && (
+                          <>
+                            <a href={telHref(c.phone)} className={`btn-secondary ${ACTION}`}><Phone size={16} /> Call</a>
+                            <button onClick={() => setWa({ clientId: c.id, company: c.company, contactPerson: c.contact_person, phone: c.phone, planItemId: i.id })} className={`btn-secondary ${ACTION}`}><MessageCircle size={16} /> WhatsApp</button>
+                          </>
+                        )}
+                        <button className={`btn-primary ${ACTION}`} onClick={() => c && setLogging({ clientId: c.id, company: c.company, type: i.type, planItemId: i.id })}>
+                          <CheckCircle2 size={16} /> Log
+                        </button>
+                      </div>
                     </div>
-                    <button aria-label="Drop from plan" className="grid size-9 place-items-center rounded-full text-muted" disabled={pending} onClick={() => run(() => setItemDropped(i.id, true))}>
-                      <X size={16} />
-                    </button>
-                  </div>
-                  <div className="mt-2 flex gap-1.5">
-                    {i.type === "visit" && c && (
-                      <a href={mapsLink([c.company, c.address, c.area])} target="_blank" rel="noreferrer" className={`btn-secondary ${ACTION}`} aria-label="Open in Google Maps">
-                        <MapPin size={16} /> Map
-                      </a>
-                    )}
-                    {c?.phone && (
-                      <>
-                        <a href={telHref(c.phone)} className={`btn-secondary ${ACTION}`}><Phone size={16} /> Call</a>
-                        <button onClick={() => setWa({ clientId: c.id, company: c.company, contactPerson: c.contact_person, phone: c.phone, planItemId: i.id })} className={`btn-secondary ${ACTION}`}><MessageCircle size={16} /> WhatsApp</button>
-                      </>
-                    )}
-                    <button className={`btn-primary ${ACTION}`} onClick={() => c && setLogging({ clientId: c.id, company: c.company, type: i.type, planItemId: i.id })}>
-                      <CheckCircle2 size={16} /> Log
-                    </button>
-                  </div>
+                  </details>
                 </li>
               );
             })}

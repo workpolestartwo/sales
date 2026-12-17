@@ -10,6 +10,7 @@ type Recognition = {
   interimResults: boolean;
   start: () => void;
   stop: () => void;
+  abort: () => void;
   onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
   onstart: (() => void) | null;
   onend: (() => void) | null;
@@ -25,6 +26,12 @@ function getRecognition(): (new () => Recognition) | null {
 /** iPhone/iPad (iPadOS reports itself as a Mac, so touch support is checked too). */
 function isIOS() {
   return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1);
+}
+
+/** Opened from the iPhone Home Screen icon. There the speech API turns the mic on but returns no words. */
+function isIOSHomeScreenApp() {
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || (navigator as unknown as { standalone?: boolean }).standalone;
+  return isIOS() && Boolean(standalone);
 }
 
 const LANG_KEY = "dictation-lang";
@@ -63,11 +70,13 @@ export function VoiceTextarea({
   id?: string;
   className?: string;
 }) {
-  // On iPhone the speech API can refuse or never start in Home Screen apps, so it is tried
-  // first (which brings up Apple's permission popups) and the keyboard's mic is the fallback.
+  // In the iPhone Home Screen app the speech API holds the mic open without returning words, so it
+  // is never started there: the mic button opens the keyboard, which has its own dictation.
+  // In a Safari tab it is tried first, with the keyboard as the fallback.
   const ios = useSyncExternalStore(noopSubscribe, isIOS, () => false);
   const browserSpeech = useSyncExternalStore(noopSubscribe, () => Boolean(getRecognition()), () => false);
-  const supported = browserSpeech;
+  const iosApp = useSyncExternalStore(noopSubscribe, isIOSHomeScreenApp, () => false);
+  const supported = browserSpeech && !iosApp;
   const showMic = supported || ios;
   const [iosHint, setIosHint] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -80,7 +89,7 @@ export function VoiceTextarea({
   const latestOnChange = useRef(onChange);
 
   useEffect(() => { latestOnChange.current = onChange; });
-  useEffect(() => () => { window.clearTimeout(watchdog.current); rec.current?.stop(); }, []);
+  useEffect(() => () => { window.clearTimeout(watchdog.current); rec.current?.abort(); }, []);
 
   function start() {
     const R = getRecognition();
@@ -127,7 +136,7 @@ export function VoiceTextarea({
       r.start();
       setListening(true);
       // iPhone sometimes never starts and reports nothing. Long enough to answer the permission popups.
-      if (ios) watchdog.current = window.setTimeout(() => { r.stop(); r.onend?.(); }, 15_000);
+      if (ios) watchdog.current = window.setTimeout(() => { r.abort(); r.onend?.(); }, 15_000);
     } catch {
       rec.current = null;
       if (ios) return setIosHint(true);
@@ -139,7 +148,7 @@ export function VoiceTextarea({
     const r = rec.current;
     r?.stop();
     // iPhone doesn't always report the end, which would leave the box stuck on "Listening".
-    if (ios) window.setTimeout(() => r?.onend?.(), 1500);
+    if (ios) window.setTimeout(() => { if (r && rec.current === r) { r.abort(); r.onend?.(); } }, 1500);
   }
 
   function openKeyboardDictation() {
@@ -178,7 +187,7 @@ export function VoiceTextarea({
       </div>
       {ios && iosHint && (
         <p className="mt-1 text-xs text-muted">
-          iPhone didn&apos;t start dictation. Turn on Settings → General → Keyboard → Enable Dictation, then tap the mic again, or tap this box and use the <Mic size={12} className="inline" /> on your keyboard.
+          Tap this box and use the <Mic size={12} className="inline" /> on your iPhone keyboard. Missing or not working? Turn on Settings → General → Keyboard → Enable Dictation.
         </p>
       )}
       {supported && (listening || error) && (

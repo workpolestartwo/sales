@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { CalendarDays, CalendarRange, ChevronRight } from "lucide-react";
+import { CalendarDays, CalendarRange, ChevronDown, ChevronRight, UserRound } from "lucide-react";
 import { relativeDays } from "@/lib/dates";
 import { Empty, TypeIcon } from "./ui";
 
@@ -117,23 +117,27 @@ export function TeamPerformance({
   const weeks = progress ? Object.values(progress).map((p) => p.week).filter((w) => w != null) : [];
   const weekPlanned = weeks.reduce((s, w) => s + w.planned, 0), weekDone = weeks.reduce((s, w) => s + w.done, 0);
 
+  const totals = (
+    <section className={`card grid ${progress ? "grid-cols-4" : "grid-cols-3"} divide-x divide-line text-center`}>
+      {[
+        { label: "Meetings", value: sum("visits") },
+        { label: "Calls", value: sum("calls") },
+        { label: "Day plans done", value: planned ? `${Math.round((done / planned) * 100)}%` : "—" },
+        ...(progress ? [{ label: "Week plans met", value: weekPlanned ? `${Math.round((weekDone / weekPlanned) * 100)}%` : "—" }] : []),
+      ].map((s) => (
+        <div key={s.label} className="px-2 py-3">
+          <p className="text-lg font-bold tabular-nums">{s.value}</p>
+          <p className="text-[11px] text-muted">{s.label}</p>
+        </div>
+      ))}
+    </section>
+  );
+
   return (
     <div className="space-y-5">
-      <section className={`card grid ${progress ? "grid-cols-4" : "grid-cols-3"} divide-x divide-line text-center`}>
-        {[
-          { label: "Meetings", value: sum("visits") },
-          { label: "Calls", value: sum("calls") },
-          { label: "Day plans done", value: planned ? `${Math.round((done / planned) * 100)}%` : "—" },
-          ...(progress ? [{ label: "Week plans met", value: weekPlanned ? `${Math.round((weekDone / weekPlanned) * 100)}%` : "—" }] : []),
-        ].map((s) => (
-          <div key={s.label} className="px-2 py-3">
-            <p className="text-lg font-bold tabular-nums">{s.value}</p>
-            <p className="text-[11px] text-muted">{s.label}</p>
-          </div>
-        ))}
-      </section>
+      {!progress && totals}
 
-      <ul className="space-y-3">
+      <ul className={progress ? "space-y-2" : "space-y-3"}>
         {members.map((m) => {
           const completion = m.items_planned ? Math.round((m.items_done / m.items_planned) * 100) : null;
           const flags = [
@@ -146,9 +150,7 @@ export function TeamPerformance({
             <>
               {p ? (
                 <div className="flex items-center justify-between gap-2">
-                  <Link href={`/admin/member/${m.member_id}`} className="flex min-w-0 items-center gap-1 font-semibold">
-                    <span className="truncate">{m.member_name}</span> <ChevronRight size={14} className="shrink-0 text-muted" />
-                  </Link>
+                  <p className="text-xs text-muted">active {relativeDays(m.last_active, today)}</p>
                   {p.day && <DayChip day={p.day} />}
                 </div>
               ) : (
@@ -206,6 +208,9 @@ export function TeamPerformance({
                   <Link href={`/admin/member/${m.member_id}/report?view=week&date=${weekStart ?? today}`} className="btn-secondary min-h-10 text-sm">
                     <CalendarRange size={16} /> Weekly plan
                   </Link>
+                  <Link href={`/admin/member/${m.member_id}`} className="btn-secondary col-span-2 min-h-10 text-sm">
+                    <UserRound size={16} /> Full profile, message or flag
+                  </Link>
                 </div>
               )}
             </>
@@ -213,7 +218,14 @@ export function TeamPerformance({
           return (
             <li key={m.member_id}>
               {p ? (
-                <div className="card space-y-3 p-4">{body}</div>
+                // Just the name until it's tapped. The shared `name` closes the previous one when another opens.
+                <details name="team-member" className="card group overflow-hidden">
+                  <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 active:bg-bg [&::-webkit-details-marker]:hidden">
+                    <span className="truncate font-semibold">{m.member_name}</span>
+                    <ChevronDown size={18} className="shrink-0 text-muted transition-transform group-open:rotate-180" />
+                  </summary>
+                  <div className="space-y-3 border-t border-line p-4">{body}</div>
+                </details>
               ) : (
                 <Link href={`/admin/member/${m.member_id}`} className="card block space-y-3 p-4 active:bg-bg">{body}</Link>
               )}
@@ -221,6 +233,12 @@ export function TeamPerformance({
           );
         })}
       </ul>
+      {progress && (
+        <div>
+          <h2 className="mb-2 px-1 text-sm font-bold">Whole team</h2>
+          {totals}
+        </div>
+      )}
       <p className="text-center text-xs text-muted">Weekly target = daily target × {workingDays} working days.</p>
     </div>
   );

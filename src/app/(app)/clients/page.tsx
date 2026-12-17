@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { Plus, Search, Upload } from "lucide-react";
 import { getSalesSession } from "@/lib/data";
-import { addDays, relativeDays, todayIST } from "@/lib/dates";
-import { ChevronRight, Clock } from "lucide-react";
+import { addDays, formatDate, relativeDays, todayIST } from "@/lib/dates";
+import { ChevronDown, ChevronRight, Clock } from "lucide-react";
 import type { Client } from "@/lib/types";
+import { ClientActions } from "@/components/client-actions";
 import { InboxBanners } from "@/components/inbox-banners";
-import { Empty, PageHeader, TierBadge, TierLegend, tierStripe } from "@/components/ui";
+import { Empty, PageHeader, TierBadge } from "@/components/ui";
 
 const FILTERS = [
   { key: "", label: "All" },
@@ -23,7 +24,7 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
 
   let query = supabase
     .from("clients")
-    .select("id, company, contact_person, area, tier, status, value_score, next_due_date, last_contact_date, last_meeting_date, total_shipments, priority_pending, source", { count: "exact" })
+    .select("id, company, contact_person, phone, address, area, tier, status, value_score, next_due_date, last_contact_date, last_meeting_date, total_shipments, priority_pending, source", { count: "exact" })
     .order("tier")
     .order("value_score", { ascending: false })
     .eq("priority_pending", false) // not in the CRM until approved and prioritised
@@ -85,7 +86,6 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
             </Link>
           ))}
         </div>
-        <TierLegend />
 
         {clients.length === 0 ? (
           <Empty title="No clients found">{term || f ? "Try a different search or filter." : "Upload your master list from the Me tab or add a client."}</Empty>
@@ -96,16 +96,31 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
               const last = [c.last_contact_date, c.last_meeting_date].filter(Boolean).sort().pop() ?? null;
               return (
                 <li key={c.id}>
-                  <Link href={`/clients/${c.id}`} className={`flex items-center gap-3 px-3 py-3 active:bg-bg ${tierStripe(c.tier)}`}>
-                    <TierBadge tier={c.tier} />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold">{c.company}</p>
-                      <p className="truncate text-xs text-muted">
-                        {[c.priority_pending ? "Needs priority" : null, c.area, c.status === "prospect" ? "Prospect" : c.source === "assigned" && !c.total_shipments ? null : `${c.total_shipments} shipments`, `contact ${relativeDays(last, today)}`].filter(Boolean).join(" · ")}
-                      </p>
+                  <details name="client" className="group">
+                    <summary className="flex min-h-14 cursor-pointer list-none items-center gap-3 px-4 py-3 active:bg-bg [&::-webkit-details-marker]:hidden">
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold">{c.company}</span>
+                      {c.area && <span className="max-w-[40%] shrink-0 truncate text-right text-xs text-muted">{c.area}</span>}
+                      <ChevronDown size={18} className="shrink-0 text-muted transition-transform group-open:rotate-180" />
+                    </summary>
+                    <div className="space-y-3 border-t border-line bg-bg/50 p-4">
+                      <div className="flex items-center gap-3">
+                        <TierBadge tier={c.tier} />
+                        <div className="min-w-0 flex-1 text-xs text-muted">
+                          {c.contact_person && <p className="truncate text-sm text-ink">{c.contact_person}</p>}
+                          <p>
+                            {[c.status === "prospect" ? "Prospect" : c.source === "assigned" && !c.total_shipments ? null : `${c.total_shipments} shipments`, `contact ${relativeDays(last, today)}`].filter(Boolean).join(" · ")}
+                          </p>
+                          {c.next_due_date && c.status !== "lost" && !due && <p>Next contact due {formatDate(c.next_due_date)}</p>}
+                        </div>
+                        {due && <span className="shrink-0 rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-700">Due</span>}
+                      </div>
+                      <ClientActions client={{ id: c.id, company: c.company, phone: c.phone, contactPerson: c.contact_person, address: c.address, area: c.area }} today={today} myName={profile.full_name ?? ""} />
+                      <div className="grid grid-cols-2 gap-2">
+                        <Link href={`/clients/${c.id}`} prefetch={false} className="btn-secondary px-2">Full details</Link>
+                        <Link href={`/clients/${c.id}/edit`} prefetch={false} className="btn-secondary px-2">Edit</Link>
+                      </div>
                     </div>
-                    {due && <span className="shrink-0 rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-700">Due</span>}
-                  </Link>
+                  </details>
                 </li>
               );
             })}
