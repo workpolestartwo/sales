@@ -3,6 +3,7 @@ import { getSession, isManagement } from "@/lib/data";
 import { BottomNav, BottomNavPlaceholder } from "@/components/bottom-nav";
 import { OfflineBar } from "@/components/offline-bar";
 import { UserNameProvider } from "@/components/me-link";
+import { PhoneSetup } from "@/components/phone-setup";
 
 // The layout itself waits on nothing, so the frame and the loading skeleton reach the phone
 // straight away; the nav and the page fill in as their data arrives.
@@ -14,12 +15,20 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="mx-auto min-h-dvh max-w-xl pb-[calc(5rem+env(safe-area-inset-bottom))]">
       <OfflineBar />
+      <Suspense fallback={null}>
+        <Setup />
+      </Suspense>
       <UserNameProvider name={name}>{children}</UserNameProvider>
       <Suspense fallback={<BottomNavPlaceholder />}>
         <Nav />
       </Suspense>
     </div>
   );
+}
+
+async function Setup() {
+  const { profile } = await getSession();
+  return <PhoneSetup management={isManagement(profile)} />;
 }
 
 async function Nav() {

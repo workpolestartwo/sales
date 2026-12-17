@@ -3,6 +3,7 @@ import { ChevronRight, FileUp, History, MessageSquareText, MessagesSquare } from
 import { getSession, isManagement } from "@/lib/data";
 import { ProfileForm } from "@/components/profile-form";
 import { NotificationSettings } from "@/components/notification-settings";
+import { PermissionsCard } from "@/components/permissions-card";
 import { SignOutButton } from "@/components/sign-out-button";
 import { PageHeader } from "@/components/ui";
 
@@ -16,6 +17,7 @@ export default async function SettingsPage() {
       <>
         <PageHeader back="/admin/team" title={title} subtitle="Management account" />
         <div className="space-y-4 p-4">
+          <PermissionsCard management />
           <NotificationSettings profile={profile} management />
           <ProfileForm profile={profile} management />
           <SignOutButton />
@@ -46,6 +48,7 @@ export default async function SettingsPage() {
       <div className="space-y-4 p-4">
         {link("/messages", MessagesSquare, "From management", "Flags and messages from the Director and VP")}
         {link("/settings/history", History, "Work history", "Every meeting, call and text, day by day")}
+        <PermissionsCard />
         <NotificationSettings profile={profile} />
         <ProfileForm profile={profile} />
         {link("/settings/templates", MessageSquareText, "My WhatsApp templates", templates ? `${templates} saved` : "Ready-made messages with live quote rates")}

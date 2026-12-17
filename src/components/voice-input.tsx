@@ -11,6 +11,7 @@ type Recognition = {
   start: () => void;
   stop: () => void;
   onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onstart: (() => void) | null;
   onend: (() => void) | null;
   onerror: ((e: { error: string }) => void) | null;
 };
@@ -62,11 +63,11 @@ export function VoiceTextarea({
   id?: string;
   className?: string;
 }) {
-  // iOS exposes the browser speech API, but it doesn't start reliably in Home Screen apps.
-  // There the mic opens the keyboard, whose built-in dictation works everywhere.
+  // On iPhone the speech API can refuse or never start in Home Screen apps, so it is tried
+  // first (which brings up Apple's permission popups) and the keyboard's mic is the fallback.
   const ios = useSyncExternalStore(noopSubscribe, isIOS, () => false);
   const browserSpeech = useSyncExternalStore(noopSubscribe, () => Boolean(getRecognition()), () => false);
-  const supported = browserSpeech && !ios;
+  const supported = browserSpeech;
   const showMic = supported || ios;
   const [iosHint, setIosHint] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -74,16 +75,19 @@ export function VoiceTextarea({
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const rec = useRef<Recognition | null>(null);
+  const watchdog = useRef<number | undefined>(undefined);
   const base = useRef(value);
   const latestOnChange = useRef(onChange);
 
   useEffect(() => { latestOnChange.current = onChange; });
-  useEffect(() => () => rec.current?.stop(), []);
+  useEffect(() => () => { window.clearTimeout(watchdog.current); rec.current?.stop(); }, []);
 
   function start() {
     const R = getRecognition();
     if (!R) return;
     setError(null);
+    setIosHint(false);
+    let heard = false;
     base.current = value;
     const r = new R();
     r.lang = lang;
@@ -91,7 +95,9 @@ export function VoiceTextarea({
     const android = /android/i.test(navigator.userAgent);
     r.continuous = !android;
     r.interimResults = true;
+    r.onstart = () => window.clearTimeout(watchdog.current);
     r.onresult = (e) => {
+      heard = true;
       // Rebuild this session's text on every event, so a repeated result can't duplicate words.
       // Android may report growing copies of the same phrase, so only its latest result counts.
       const results = Array.from(e.results);
@@ -101,24 +107,39 @@ export function VoiceTextarea({
       latestOnChange.current(joinText(base.current, spoken));
     };
     r.onerror = (e) => {
+      if (ios && e.error !== "no-speech" && e.error !== "network") return; // onend shows the keyboard tip
+      heard = true; // dictation did run, so the iPhone settings tip would be wrong
       if (e.error === "not-allowed" || e.error === "service-not-allowed") setError("Allow microphone access to use voice notes.");
       else if (e.error === "network") setError("Voice notes need an internet connection.");
       else if (e.error === "no-speech") setError("Didn't hear anything. Tap the mic and try again.");
       else if (e.error === "audio-capture") setError("Couldn't access the microphone. Close other apps using it and try again.");
       else if (e.error !== "aborted") setError("Couldn't hear that. Try again.");
     };
-    r.onend = () => setListening(false);
+    r.onend = () => {
+      if (rec.current !== r) return;
+      rec.current = null;
+      window.clearTimeout(watchdog.current);
+      setListening(false);
+      if (ios && !heard) setIosHint(true);
+    };
     rec.current = r;
     try {
       r.start();
       setListening(true);
+      // iPhone sometimes never starts and reports nothing. Long enough to answer the permission popups.
+      if (ios) watchdog.current = window.setTimeout(() => { r.stop(); r.onend?.(); }, 15_000);
     } catch {
+      rec.current = null;
+      if (ios) return setIosHint(true);
       setError("Couldn't start the microphone. Try again.");
     }
   }
 
   function stop() {
-    rec.current?.stop();
+    const r = rec.current;
+    r?.stop();
+    // iPhone doesn't always report the end, which would leave the box stuck on "Listening".
+    if (ios) window.setTimeout(() => r?.onend?.(), 1500);
   }
 
   function openKeyboardDictation() {
@@ -147,7 +168,7 @@ export function VoiceTextarea({
         {showMic && (
           <button
             type="button"
-            onClick={ios ? openKeyboardDictation : listening ? stop : start}
+            onClick={listening ? stop : supported ? start : openKeyboardDictation}
             aria-label={listening ? "Stop dictation" : "Speak instead of typing"}
             className={`absolute top-1.5 right-1.5 grid size-9 place-items-center rounded-lg ${listening ? "animate-pulse bg-red-600 text-white" : "bg-bg text-brand"}`}
           >
@@ -157,7 +178,7 @@ export function VoiceTextarea({
       </div>
       {ios && iosHint && (
         <p className="mt-1 text-xs text-muted">
-          Tap the <Mic size={12} className="inline" /> on your keyboard and speak. No mic there? Turn on Settings → General → Keyboard → Enable Dictation.
+          iPhone didn&apos;t start dictation. Turn on Settings → General → Keyboard → Enable Dictation, then tap the mic again, or tap this box and use the <Mic size={12} className="inline" /> on your keyboard.
         </p>
       )}
       {supported && (listening || error) && (

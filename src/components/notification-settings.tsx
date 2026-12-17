@@ -2,16 +2,11 @@
 
 import { useActionState, useEffect, useState, useTransition } from "react";
 import { Bell, BellOff, Share } from "lucide-react";
-import { removePushSubscription, savePushSubscription, saveReminderSettings, sendTestPush } from "@/app/actions/push";
+import { removePushSubscription, saveReminderSettings, sendTestPush } from "@/app/actions/push";
+import { enablePush, PUSH_EVENT } from "@/lib/enable-push";
 import type { Profile } from "@/lib/types";
 
 type State = "loading" | "unsupported" | "ios-install" | "denied" | "off" | "on";
-
-function urlBase64ToUint8Array(base64: string) {
-  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
-  const raw = atob((base64 + padding).replace(/-/g, "+").replace(/_/g, "/"));
-  return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
-}
 
 export function NotificationSettings({ profile, management = false }: { profile: Profile & { notify_enabled?: boolean; morning_time?: string; evening_time?: string }; management?: boolean }) {
   const [state, setState] = useState<State>("loading");
@@ -20,7 +15,7 @@ export function NotificationSettings({ profile, management = false }: { profile:
   const [saved, saveAction, saving] = useActionState(saveReminderSettings, undefined);
 
   useEffect(() => {
-    (async () => {
+    const load = async () => {
       const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
       const standalone = window.matchMedia("(display-mode: standalone)").matches || (navigator as unknown as { standalone?: boolean }).standalone;
       if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
@@ -31,23 +26,18 @@ export function NotificationSettings({ profile, management = false }: { profile:
       const reg = await navigator.serviceWorker.getRegistration();
       const sub = await reg?.pushManager.getSubscription();
       setState(sub ? "on" : "off");
-    })();
+    };
+    load();
+    window.addEventListener(PUSH_EVENT, load);
+    return () => window.removeEventListener(PUSH_EVENT, load);
   }, []);
 
   function enable() {
     setMsg(null);
     start(async () => {
-      const key = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-      if (!key) return setMsg("Notifications aren't configured on the server yet.");
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") return setState(permission === "denied" ? "denied" : "off");
-      const reg = await navigator.serviceWorker.register("/sw.js");
-      await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) });
-      const res = await savePushSubscription(sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } }, navigator.userAgent);
-      if (res.error) return setMsg(res.error);
-      setState("on");
-      setMsg("Notifications are on for this phone.");
+      const res = await enablePush();
+      setState(res.state);
+      setMsg(res.error ?? (res.state === "on" ? "Notifications are on for this phone." : null));
     });
   }
 
@@ -59,6 +49,7 @@ export function NotificationSettings({ profile, management = false }: { profile:
         await removePushSubscription(sub.endpoint);
         await sub.unsubscribe();
       }
+      window.dispatchEvent(new Event(PUSH_EVENT));
       setState("off");
       setMsg("Notifications are off for this phone.");
     });
