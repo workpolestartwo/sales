@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { getSalesSession } from "@/lib/data";
+import { carryOver } from "@/lib/suggestions";
 import { addDays, daysBetween, formatDate, todayIST, weekRange } from "@/lib/dates";
 import type { Tier } from "@/lib/types";
 import { PageHeader } from "@/components/ui";
@@ -32,7 +33,7 @@ export default async function WeekPage({ searchParams }: { searchParams: Promise
   const days = Array.from({ length: 6 }, (_, i) => addDays(start, i)); // Mon–Sat
   const end = days[5];
 
-  const [{ data: due }, planned] = await Promise.all([
+  const [{ data: due }, planned, carried] = await Promise.all([
     supabase
       .from("clients")
       .select(CLIENT_COLS)
@@ -42,6 +43,7 @@ export default async function WeekPage({ searchParams }: { searchParams: Promise
       .order("next_due_date", { ascending: true })
       .limit(500),
     supabase.from("week_plan_items").select(`client_id, plan_date, type, clients(${CLIENT_COLS})`).eq("week_start", start),
+    carryOver(supabase, today),
   ]);
   // The table comes from migration 0015; until it is run, the page explains instead of failing.
   const setupNeeded = Boolean(planned.error);
@@ -50,6 +52,14 @@ export default async function WeekPage({ searchParams }: { searchParams: Promise
   for (const p of (planned.data ?? []) as unknown as { client_id: string; plan_date: string; type: "visit" | "call"; clients: ClientInfo | null }[]) {
     if (!p.clients) continue;
     rows.set(p.client_id, toRow(p.clients, today, p.plan_date, p.type));
+  }
+  // Missed twice in the daily plans: offered here, first in the list, until they're contacted.
+  for (const [id, m] of carried.weekly) {
+    if (rows.has(id)) continue;
+    const row = toRow(m.client, today, null, m.type);
+    row.reason = `Missed ${m.misses > 1 ? `${m.misses}× ` : ""}in daily plans, last ${formatDate(m.lastPlanned, { weekday: "short", day: "numeric" })}`;
+    row.carried = true;
+    rows.set(id, row);
   }
   for (const c of (due ?? []) as ClientInfo[]) {
     if (!rows.has(c.id)) rows.set(c.id, toRow(c, today, null, c.tier === "A" && c.status !== "prospect" ? "visit" : "call"));

@@ -10,6 +10,8 @@ import type { MemberStats } from "@/components/team-performance";
 import { DaySummaryCard } from "@/components/day-summary";
 import { DayStatus, DayVsPlans, WeekVsPlan } from "@/components/member-report";
 import { Meter, PageHeader } from "@/components/ui";
+import { BookingsSummary } from "@/components/bookings-summary";
+import { inr, periodBookings } from "@/lib/bookings";
 
 export const dynamic = "force-dynamic";
 
@@ -25,10 +27,36 @@ export default async function MemberReportPage({ params, searchParams }: { param
   const from = view === "week" ? start : date;
   const to = view === "week" ? addDays(start, 6) : date;
 
-  const [{ data: perf }, report] = await Promise.all([
+  const [{ data: perf }, report, bookingRows] = await Promise.all([
     supabase.rpc("admin_team_performance", { p_start: from, p_end: to }),
     supabase.rpc("admin_member_report", { p_member: id, p_start: from, p_end: to }),
+    supabase.rpc("admin_bookings", { p_start: from, p_end: to }),
   ]);
+  type BookingRow = Parameters<typeof periodBookings>[0][number] & { member_id: string; id: string; client_name: string; pol: string; pod: string };
+  const mine = ((bookingRows.data ?? []) as BookingRow[]).filter((b) => b.member_id === id);
+  const bookings = bookingRows.error ? null : periodBookings(mine, from, to);
+  const bookedList = mine.filter((b) => b.status === "booked" && b.booked_date && b.booked_date >= from && b.booked_date <= to);
+  const bookingsCard = (
+    <>
+      <BookingsSummary b={bookings} profitLabel="Est. profit" />
+      {bookedList.length > 0 && (
+        <ul className="card divide-y divide-line text-sm">
+          {bookedList.map((b) => (
+            <li key={b.id} className="flex items-center gap-3 px-4 py-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-medium">{b.client_name}</p>
+                <p className="truncate text-xs text-muted">{b.pol} → {b.pod}{view === "week" && b.booked_date ? ` · ${formatDate(b.booked_date, { weekday: "short", day: "numeric" })}` : ""}</p>
+              </div>
+              <div className="shrink-0 text-right tabular-nums">
+                <p>{inr(Number(b.sale_inr))}</p>
+                <p className={`text-xs ${Number(b.profit_inr) < 0 ? "text-red-600" : "text-green-700"}`}>{inr(Number(b.profit_inr))} profit</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
   const member = ((perf ?? []) as MemberStats[]).find((m) => m.member_id === id);
   if (!member) notFound();
   const targets = { target_visits: member.target_visits, target_calls: member.target_calls };
@@ -77,6 +105,7 @@ export default async function MemberReportPage({ params, searchParams }: { param
           <>
             <DayStatus plan={data.plans.find((p) => p.plan_date === date) ?? null} name={firstName} isToday={date === today} />
             <DaySummaryCard summary={summarise(date, data)} profile={targets} />
+            {bookingsCard}
             <DayVsPlans cmp={compareDay(date, data)} name={firstName} />
           </>
         ) : (
@@ -96,6 +125,7 @@ export default async function MemberReportPage({ params, searchParams }: { param
                     <Meter label="Calls" value={w.totals.actual.call} target={w.targets.call} />
                   </div>
                 </section>
+                {bookingsCard}
                 <WeekVsPlan cmp={compareWeek(days, data)} memberId={id} today={today} name={firstName} />
               </>
             );

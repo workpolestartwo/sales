@@ -116,7 +116,7 @@ export function DayBuilder({
       )}
 
       {backlog.length > 0 && (
-        <Group title="Backlog" hint="Missed earlier and not contacted since">
+        <Group title="Missed last time" hint="Not done on your last plan. Miss them again and they move to your week plan.">
           {backlog.map((r) => <SuggestionRow key={r.clientId} row={r} update={update} />)}
         </Group>
       )}
@@ -139,7 +139,7 @@ export function DayBuilder({
       })}
 
       {nearby.length > 0 && (
-        <Group title={`Also near ${result.focusArea}`} hint="Not due yet, but close by and not visited in 2+ weeks. Tick any you can drop in on.">
+        <Group title={`Also near ${result.focusArea}`} hint="Not due yet, not visited in 2+ weeks. Same area first, then the nearest. Ticked ones fill up your meeting target.">
           {nearby.map((r) => <SuggestionRow key={r.clientId} row={r} update={update} />)}
         </Group>
       )}

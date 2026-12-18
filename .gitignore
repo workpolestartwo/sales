@@ -40,3 +40,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Business spreadsheets (client names, margins): keep them out of git
+*.xlsx

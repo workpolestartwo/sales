@@ -22,6 +22,8 @@ export interface WeekRow {
   /** The day it's planned for, or null while unscheduled. */
   date: string | null;
   reason: string;
+  /** Missed again in the daily plans and moved here. */
+  carried?: boolean;
 }
 
 const UNSCHEDULED = "unscheduled";
@@ -191,7 +193,7 @@ export function WeekPlanner({
                 <TierBadge tier={r.tier} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold">{r.company}</p>
-                  <p className="truncate text-xs text-muted">{r.area ? `${r.area} · ` : ""}{r.reason}</p>
+                  <p className={`truncate text-xs ${r.carried ? "font-medium text-red-600" : "text-muted"}`}>{r.area ? `${r.area} · ` : ""}{r.reason}</p>
                 </div>
                 {locked(r.date) ? (
                   <span className="flex items-center gap-1 text-xs text-muted"><TypeIcon type={r.type} size={14} /> {TYPE_NAMES[r.type]}</span>

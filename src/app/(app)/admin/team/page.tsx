@@ -5,6 +5,7 @@ import { addDays, formatDate, todayIST, weekRange } from "@/lib/dates";
 import { WORKING_DAYS } from "@/lib/reports";
 import { TeamPerformance, type MemberProgress, type MemberStats } from "@/components/team-performance";
 import { PageHeader } from "@/components/ui";
+import { periodBookings, type PeriodBookings } from "@/lib/bookings";
 
 export const dynamic = "force-dynamic";
 
@@ -27,12 +28,14 @@ export default async function AdminTeamPage({ searchParams }: { searchParams: Pr
   const { start, end } = weekRange(date);
   const upTo = end < today ? end : today;
   const isThisWeek = start <= today && today <= end;
-  const [{ data, error }, { data: flags }, { data: dayRows }, { data: weekRows }] = await Promise.all([
+  const [{ data, error }, { data: flags }, { data: dayRows }, { data: weekRows }, bookingRows] = await Promise.all([
     supabase.rpc("admin_team_performance", { p_start: start, p_end: upTo }),
     supabase.from("flags").select("member_id").eq("status", "open"),
     // These two come from migration 0016; until it is run they return nothing and the cards say so.
     isThisWeek ? supabase.rpc("admin_team_day", { p_date: today }) : Promise.resolve({ data: null }),
     supabase.rpc("admin_team_week_plan", { p_start: start, p_end: end, p_today: today }),
+    // From migration 0019; until it is run, the cards say so.
+    supabase.rpc("admin_bookings", { p_start: start, p_end: upTo }),
   ]);
   const openFlags: Record<string, number> = {};
   for (const f of flags ?? []) openFlags[f.member_id] = (openFlags[f.member_id] ?? 0) + 1;
@@ -51,6 +54,11 @@ export default async function AdminTeamPage({ searchParams }: { searchParams: Pr
       week: weekRows ? { done: week?.done ?? 0, planned: week?.planned ?? 0, dueSoFar: week?.due_so_far ?? 0 } : null,
     };
   }
+  type BookingRow = Parameters<typeof periodBookings>[0][number] & { member_id: string };
+  const allBookings = (bookingRows.data ?? []) as BookingRow[];
+  const bookings: Record<string, PeriodBookings> | null = bookingRows.error ? null : {};
+  if (bookings) for (const m of members) bookings[m.member_id] = periodBookings(allBookings.filter((b) => b.member_id === m.member_id), start, upTo);
+  const teamBookings = bookings ? periodBookings(allBookings, start, upTo) : null;
   const ended = [...days.values()].filter((r) => r.plan_status === "closed").length;
   const nextStart = addDays(start, 7);
 
@@ -67,7 +75,7 @@ export default async function AdminTeamPage({ searchParams }: { searchParams: Pr
         </div>
         {error
           ? <p className="text-sm text-red-600">Couldn&apos;t load team performance: {error.message}</p>
-          : <TeamPerformance members={members} workingDays={WORKING_DAYS} today={today} openFlags={openFlags} progress={progress} weekStart={start} reportDate={upTo} />}
+          : <TeamPerformance members={members} workingDays={WORKING_DAYS} today={today} openFlags={openFlags} progress={progress} weekStart={start} reportDate={upTo} bookings={bookings} teamBookings={teamBookings} />}
       </div>
     </>
   );

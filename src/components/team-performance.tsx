@@ -2,6 +2,8 @@ import Link from "next/link";
 import { CalendarDays, CalendarRange, ChevronDown, ChevronRight, UserRound } from "lucide-react";
 import { relativeDays } from "@/lib/dates";
 import { Empty, TypeIcon } from "./ui";
+import { inr, type PeriodBookings } from "@/lib/bookings";
+import { BookingsSummary } from "./bookings-summary";
 
 export interface MemberStats {
   member_id: string;
@@ -99,6 +101,8 @@ export function TeamPerformance({
   progress,
   weekStart,
   reportDate,
+  bookings,
+  teamBookings,
 }: {
   members: MemberStats[];
   workingDays: number;
@@ -109,6 +113,9 @@ export function TeamPerformance({
   weekStart?: string;
   /** The day the Daily plan button opens (today, or the last day of a past week). */
   reportDate?: string;
+  /** Quotes, bookings, sales and estimated profit per salesperson for the week; null until 0019 is run. */
+  bookings?: Record<string, PeriodBookings> | null;
+  teamBookings?: PeriodBookings | null;
 }) {
   if (!members.length) return <Empty title="No team members yet" />;
 
@@ -181,6 +188,23 @@ export function TeamPerformance({
                 </div>
               )}
 
+              {p && bookings !== undefined && (() => {
+                const b = bookings?.[m.member_id];
+                return (
+                  <div className="grid grid-cols-3 gap-2 rounded-xl bg-bg p-3 text-center">
+                    {b ? (
+                      <>
+                        <div><p className="font-bold tabular-nums">{b.booked}<span className="text-xs font-normal text-muted"> / {b.quotes} quotes</span></p><p className="text-[11px] text-muted">Bookings</p></div>
+                        <div><p className="font-bold tabular-nums">{inr(b.sale)}</p><p className="text-[11px] text-muted">Sales</p></div>
+                        <div><p className={`font-bold tabular-nums ${b.profit < 0 ? "text-red-600" : "text-green-700"}`}>{inr(b.profit)}</p><p className="text-[11px] text-muted">Est. profit</p></div>
+                      </>
+                    ) : (
+                      <p className="col-span-3 text-xs text-muted">Bookings need a database update (0019_bookings.sql)</p>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div className="grid grid-cols-2 gap-3">
                 <Metric type="visit" label="Meet" value={m.visits} target={m.target_visits * workingDays} />
                 <Metric type="call" label="Call" value={m.calls} target={m.target_calls * workingDays} />
@@ -236,7 +260,10 @@ export function TeamPerformance({
       {progress && (
         <div>
           <h2 className="mb-2 px-1 text-sm font-bold">Whole team</h2>
-          {totals}
+          <div className="space-y-2">
+            {totals}
+            {bookings !== undefined && <BookingsSummary b={teamBookings ?? null} profitLabel="Est. profit" />}
+          </div>
         </div>
       )}
       <p className="text-center text-xs text-muted">Weekly target = daily target × {workingDays} working days.</p>

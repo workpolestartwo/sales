@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ChevronRight, FileUp, History, MessageSquareText, MessagesSquare } from "lucide-react";
+import { BarChart3, ChevronRight, FileUp, History, MessageSquareText, MessagesSquare } from "lucide-react";
 import { getSession, isManagement } from "@/lib/data";
 import { ProfileForm } from "@/components/profile-form";
 import { NotificationSettings } from "@/components/notification-settings";
@@ -46,6 +46,7 @@ export default async function SettingsPage() {
     <>
       <PageHeader back="/today" title={title} />
       <div className="space-y-4 p-4">
+        {link("/reports", BarChart3, "My reports", "Daily and weekly: plan vs done, bookings and profit")}
         {link("/messages", MessagesSquare, "From management", "Flags and messages from the Director and VP")}
         {link("/settings/history", History, "Work history", "Every meeting, call and text, day by day")}
         <PermissionsCard />

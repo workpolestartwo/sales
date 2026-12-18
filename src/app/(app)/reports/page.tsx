@@ -4,6 +4,9 @@ import { getSalesSession } from "@/lib/data";
 import { addDays, formatDate, todayIST, weekRange } from "@/lib/dates";
 import { getDaySummary, getWeekSummary, WORKING_DAYS } from "@/lib/reports";
 import { DaySummaryCard, Stat } from "@/components/day-summary";
+import { BookingsSummary } from "@/components/bookings-summary";
+import { inPeriod, periodBookings } from "@/lib/bookings";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { Meter, PageHeader } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
@@ -26,10 +29,10 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   );
 
   if (view === "day") {
-    const summary = await getDaySummary(supabase, date);
+    const [summary, bookings] = await Promise.all([getDaySummary(supabase, date), myBookings(supabase, date, date)]);
     return (
       <>
-        <PageHeader title="Reports" subtitle="Plan vs actual" />
+        <PageHeader back="/settings" title="Reports" subtitle="Plan vs actual" />
         <div className="space-y-4 p-4">
           {tabs}
           <Nav
@@ -38,17 +41,18 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
             next={date < today ? `/reports?view=day&date=${addDays(date, 1)}` : null}
           />
           <DaySummaryCard summary={summary} profile={profile} />
+          <BookingsSummary b={bookings} href="/bookings" />
         </div>
       </>
     );
   }
 
   const { start } = weekRange(date);
-  const w = await getWeekSummary(supabase, start, profile, today);
+  const [w, bookings] = await Promise.all([getWeekSummary(supabase, start, profile, today), myBookings(supabase, start, addDays(start, 6))]);
   const t = w.totals;
   return (
     <>
-      <PageHeader title="Reports" subtitle="Weekly summary" />
+      <PageHeader back="/settings" title="Reports" subtitle="Weekly summary" />
       <div className="space-y-4 p-4">
         {tabs}
         <Nav
@@ -68,6 +72,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           </div>
           <p className="text-xs text-muted">Weekly target = daily target × {WORKING_DAYS} working days.</p>
         </section>
+
+        <BookingsSummary b={bookings} href="/bookings" />
 
         <section className="grid grid-cols-2 gap-2">
           <Stat label="New clients added" value={t.newClients} />
@@ -128,6 +134,12 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       </div>
     </>
   );
+}
+
+/** This salesperson's quotes and bookings between start and end; null until 0019 is run. */
+async function myBookings(supabase: SupabaseClient, start: string, end: string) {
+  const { data, error } = await supabase.from("bookings").select("status, quote_date, booked_date, sale_inr, profit_inr").or(inPeriod(start, end));
+  return error ? null : periodBookings(data ?? [], start, end);
 }
 
 function Nav({ label, prev, next }: { label: string; prev: string; next: string | null }) {

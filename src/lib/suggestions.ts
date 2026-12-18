@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { addDays, daysBetween } from "./dates";
-import { areaKey, nearbyDistance } from "./areas";
+import { addDays, daysBetween, formatDate } from "./dates";
+import { areaDistance, areaKey, nearbyDistance } from "./areas";
 import type { ActivityType, Client, Profile, Tier } from "./types";
 
 export interface Suggestion {
@@ -27,6 +27,8 @@ export interface Suggestion {
 
 const REVIVE_PER_DAY = 5;
 const NEARBY_PER_DAY = 8;
+/** Clients further than this from today's area are not offered as "nearest". */
+const NEAREST_MAX_KM = 20;
 
 export interface SuggestionResult {
   focusArea: string | null;
@@ -44,15 +46,68 @@ type ClientRow = Pick<
   "id" | "company" | "contact_person" | "phone" | "area" | "tier" | "status" | "next_due_date" | "next_follow_up" | "last_contact_date" | "last_meeting_date"
 >;
 
+export interface CarryOver {
+  client: ClientRow;
+  type: "visit" | "call";
+  misses: number;
+  lastPlanned: string;
+}
+
+/**
+ * Clients from missed plan items (last 4 weeks) not contacted since, split in two:
+ * - daily: missed once, on the last day with a plan. They come back the next day.
+ * - weekly: missed again, or not done on the next planned day either. They leave the
+ *   daily suggestions and come up in the week planner instead.
+ */
+export async function carryOver(supabase: SupabaseClient, today: string): Promise<{ daily: Map<string, CarryOver>; weekly: Map<string, CarryOver> }> {
+  const since = addDays(today, -28);
+  const [{ data: missed }, { data: plans }] = await Promise.all([
+    supabase
+      .from("plan_items")
+      .select("client_id, type, day_plans!inner(plan_date), clients!inner(id, company, contact_person, phone, area, tier, status, next_due_date, next_follow_up, last_contact_date, last_meeting_date)")
+      .eq("status", "missed")
+      .gte("day_plans.plan_date", since)
+      .lt("day_plans.plan_date", today),
+    supabase.from("day_plans").select("plan_date").gte("plan_date", since).lt("plan_date", today),
+  ]);
+  const all = new Map<string, CarryOver>();
+  for (const row of (missed ?? []) as unknown as { type: ActivityType; day_plans: { plan_date: string }; clients: ClientRow }[]) {
+    const c = row.clients;
+    if (c.status === "lost") continue;
+    const type = row.type === "visit" ? "visit" : "call"; // older plans had texts
+    const planDate = row.day_plans.plan_date;
+    // Contacted since it was missed? Then it is no longer carried over.
+    if (c.last_contact_date && c.last_contact_date >= planDate) continue;
+    const e = all.get(c.id);
+    if (!e) all.set(c.id, { client: c, type, misses: 1, lastPlanned: planDate });
+    else {
+      e.misses += 1;
+      if (planDate > e.lastPlanned) {
+        e.lastPlanned = planDate;
+        e.type = type;
+      }
+    }
+  }
+  const planDates = ((plans ?? []) as { plan_date: string }[]).map((p) => p.plan_date);
+  const daily = new Map<string, CarryOver>();
+  const weekly = new Map<string, CarryOver>();
+  for (const [id, e] of all) {
+    const hadNextDay = planDates.some((d) => d > e.lastPlanned);
+    (e.misses === 1 && !hadNextDay ? daily : weekly).set(id, e);
+  }
+  return { daily, weekly };
+}
+
 /**
  * Builds the morning suggestions for the Day Builder.
  *
- * 1. Backlog: items missed in the last 14 days whose client has not been contacted since.
- *    These come first, keep their original channel, and get flagged when skipped repeatedly.
+ * 1. Backlog: clients missed on the last planned day (see carryOver). They come first and
+ *    keep their channel. Missed twice, they move to the week planner and are left out here.
  * 2. Due clients: next_due_date <= today (follow-ups and contact cadence), ranked by
  *    tier weight and how overdue they are. Channel defaults by tier and is upgraded when
  *    a client is badly overdue.
  * 3. Visits are grouped around one focus area; visit candidates elsewhere become calls.
+ *    Clients in or nearest to that area top up the meeting target.
  * 4. The top items up to the member's daily targets are pre-selected ("recommended").
  */
 export async function buildSuggestions(
@@ -62,10 +117,9 @@ export async function buildSuggestions(
   requestedArea?: string | null,
 ): Promise<SuggestionResult> {
   const lookahead = addDays(today, 3);
-  const backlogSince = addDays(today, -14);
 
   const stagnantBefore = addDays(today, -(profile.stagnant_after_days ?? 60));
-  const [{ data: due }, { data: missed }, { data: stagnant }, { data: around }, { data: weekPicks }] = await Promise.all([
+  const [{ data: due }, carried, { data: stagnant }, { data: around }, { data: weekPicks }] = await Promise.all([
     supabase
       .from("clients")
       .select("id, company, contact_person, phone, area, tier, status, next_due_date, next_follow_up, last_contact_date, last_meeting_date")
@@ -73,12 +127,7 @@ export async function buildSuggestions(
       .lte("next_due_date", lookahead)
       .order("next_due_date", { ascending: true })
       .limit(500),
-    supabase
-      .from("plan_items")
-      .select("client_id, type, day_plans!inner(plan_date), clients!inner(id, company, contact_person, phone, area, tier, status, next_due_date, next_follow_up, last_contact_date, last_meeting_date)")
-      .eq("status", "missed")
-      .gte("day_plans.plan_date", backlogSince)
-      .lt("day_plans.plan_date", today),
+    carryOver(supabase, today),
     // Most valuable clients nobody has touched in a long time.
     supabase
       .from("clients")
@@ -108,39 +157,17 @@ export async function buildSuggestions(
   ]);
 
   // ---- Backlog ------------------------------------------------------------
-  const backlog = new Map<string, { client: ClientRow; type: ActivityType; misses: number; lastPlanned: string }>();
-  for (const row of (missed ?? []) as unknown as {
-    client_id: string;
-    type: ActivityType;
-    day_plans: { plan_date: string };
-    clients: ClientRow;
-  }[]) {
-    const c = row.clients;
-    if (c.status === "lost") continue;
-    const type: ActivityType = row.type === "text" ? "call" : row.type; // older plans had texts
-    const planDate = row.day_plans.plan_date;
-    // Contacted since it was missed? Then it is no longer backlog.
-    if (c.last_contact_date && c.last_contact_date >= planDate) continue;
-    const existing = backlog.get(c.id);
-    if (existing) {
-      existing.misses += 1;
-      if (planDate > existing.lastPlanned) {
-        existing.lastPlanned = planDate;
-        existing.type = type;
-      }
-    } else {
-      backlog.set(c.id, { client: c, type, misses: 1, lastPlanned: planDate });
-    }
-  }
-
+  const backlog = carried.daily;
+  // Missed twice: these wait for the week planner, unless planned for today in the week plan.
+  const movedToWeek = carried.weekly;
   const all: (Suggestion & { rank: number })[] = [];
-  for (const { client: c, type, misses } of backlog.values()) {
+  for (const { client: c, type, misses, lastPlanned } of backlog.values()) {
     all.push({
       ...base(c),
       type,
       source: "backlog",
       missCount: misses,
-      reason: misses >= 2 ? `Skipped ${misses}× in 2 weeks, don't let this slip` : "Carried over from a missed plan",
+      reason: `Missed on ${formatDate(lastPlanned, { weekday: "short", day: "numeric", month: "short" })}, carried over`,
       recommended: false,
       rank: 1000 + misses * 100 + TIER_WEIGHT[c.tier] * 10,
     });
@@ -148,7 +175,7 @@ export async function buildSuggestions(
 
   // ---- Due clients --------------------------------------------------------
   for (const c of (due ?? []) as ClientRow[]) {
-    if (backlog.has(c.id) || !c.next_due_date) continue;
+    if (backlog.has(c.id) || movedToWeek.has(c.id) || !c.next_due_date) continue;
     const overdue = daysBetween(c.next_due_date, today); // >0 overdue, <0 upcoming
     const lastTouch = maxDate(c.last_contact_date, c.last_meeting_date);
     let type: ActivityType = c.status === "prospect" ? "call" : DEFAULT_CHANNEL[c.tier];
@@ -195,7 +222,7 @@ export async function buildSuggestions(
   }
 
   // ---- Revive: a few high-value untouched clients, offered but not ticked --
-  const taken = new Set(all.map((s) => s.clientId));
+  const taken = new Set([...all.map((s) => s.clientId), ...movedToWeek.keys()]);
   let revived = 0;
   for (const c of (stagnant ?? []) as (ClientRow & { last_touch_date: string | null; total_shipments: number })[]) {
     if (revived >= REVIVE_PER_DAY || taken.has(c.id)) continue;
@@ -239,7 +266,12 @@ export async function buildSuggestions(
   // Visits in the focus area or a nearby one stay visits (ordered by distance);
   // anything further away becomes a call for today.
   for (const s of all) {
-    if (s.type !== "visit" || s.source === "backlog") continue;
+    if (s.type !== "visit") continue;
+    if (s.source === "backlog") { // missed yesterday: keep it as planned, just order by distance
+      const d = areaDistance(focusArea, s.area);
+      if (d != null) s.distanceKm = d;
+      continue;
+    }
     const d = nearbyDistance(focusArea, s.area);
     if (s.weekly) { // planned as a meeting for today: keep it, just order by distance
       if (d != null) s.distanceKm = d;
@@ -254,15 +286,18 @@ export async function buildSuggestions(
     }
   }
 
-  // ---- Also nearby: clients around today's area worth dropping in on -------
-  // Not due yet and not already suggested, but in/near the area and not visited in 2+ weeks.
+  // ---- Also nearby: clients in today's area, then the nearest ones ---------
+  // Not due yet and not already suggested, not visited in 2+ weeks. Same area first,
+  // then by distance; they top up the meeting target if the due list is short.
   if (focusArea) {
-    const already = new Set(all.map((s) => s.clientId));
+    const already = new Set([...all.map((s) => s.clientId), ...movedToWeek.keys()]);
+    const want = Math.max(NEARBY_PER_DAY, profile.target_visits * 2);
     const picks = ((around ?? []) as (ClientRow & { last_touch_date: string | null })[])
       .filter((c) => !already.has(c.id))
-      .map((c) => ({ c, d: nearbyDistance(focusArea, c.area) }))
-      .filter((x): x is { c: ClientRow & { last_touch_date: string | null }; d: number } => x.d != null)
-      .slice(0, NEARBY_PER_DAY);
+      .map((c) => ({ c, d: areaDistance(focusArea, c.area) }))
+      .filter((x): x is { c: ClientRow & { last_touch_date: string | null }; d: number } => x.d != null && x.d <= NEAREST_MAX_KM)
+      .sort((a, b) => a.d - b.d) // stable: same distance keeps the most valuable first
+      .slice(0, want);
     for (const { c, d } of picks) {
       const last = maxDate(c.last_contact_date, c.last_meeting_date);
       all.push({
@@ -293,12 +328,24 @@ export async function buildSuggestions(
     s.recommended = true;
     used[s.type] += 1;
   }
-  for (const s of all) {
+  // Then: yesterday's misses, the rest by urgency, but meetings nearest to today's area first.
+  const order = (s: Suggestion & { rank: number }) => (s.source === "backlog" ? 0 : 1);
+  const visitsFirst = [
+    ...all.filter((s) => s.type === "visit").sort((a, b) => order(a) - order(b) || (a.distanceKm ?? 99) - (b.distanceKm ?? 99) || b.rank - a.rank),
+    ...all.filter((s) => s.type !== "visit"),
+  ];
+  for (const s of visitsFirst) {
     if (s.revive || s.nearby || s.weekly) continue;
     if (used[s.type] < caps[s.type]) {
       s.recommended = true;
       used[s.type] += 1;
     }
+  }
+  // Meeting target still not met: tick the closest "nearby" clients.
+  for (const s of all.filter((x) => x.nearby).sort((a, b) => (a.distanceKm ?? 99) - (b.distanceKm ?? 99))) {
+    if (used.visit >= caps.visit) break;
+    s.recommended = true;
+    used.visit += 1;
   }
 
   return {

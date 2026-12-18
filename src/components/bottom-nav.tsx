@@ -2,13 +2,13 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BarChart3, CalendarCheck, MessagesSquare, Plus, Ship, Users, UsersRound } from "lucide-react";
+import { CalendarCheck, MessagesSquare, Plus, Receipt, Ship, Users, UsersRound } from "lucide-react";
 
 const SALES = [
-  { href: "/reports", label: "Reports", Icon: BarChart3 },
   { href: "/today", label: "Today", Icon: CalendarCheck },
-  { href: "/log", label: "Log", Icon: Plus, primary: true },
   { href: "/clients", label: "Clients", Icon: Users },
+  { href: "/log", label: "Log", Icon: Plus, primary: true }, // in the middle: 2 tabs each side
+  { href: "/bookings", label: "Bookings", Icon: Receipt },
   { href: "/rates", label: "Rates", Icon: Ship },
 ];
 
