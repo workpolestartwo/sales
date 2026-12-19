@@ -1,5 +1,5 @@
 // LCL quote calculator, following the DAILY MARGIN LAT sheet (one tab per origin port).
-// All the fixed rates are here, so they can be changed in one place.
+// Every rate below is only a starting value: the rep can type over any of them per quote.
 
 export type Terms = "FOB" | "EXW" | "FCA";
 export const TERMS: Terms[] = ["FOB", "EXW", "FCA"];
@@ -9,38 +9,49 @@ export const MARKUP_PCT = 15;
 /** Default USD rate, as used in the sheet. Reps can change it per quote. */
 export const DEFAULT_FX = 97;
 
-/** Fixed destination charges in INR. */
+/** Fixed charges in INR. */
 export const FIXED = {
-  thcBuyPerCbm: 750,
-  cfsBuyPerCbm: 350,
-  thcSellPerCbm: 925,
+  thcBuyCbm: 750,
+  cfsBuyCbm: 350,
+  ediPerShipment: 350, // EDI filing (buy)
+  thcSellCbm: 925,
   thcSellMin: 1325,
-  cfsSellPerCbm: 650,
+  cfsSellCbm: 650,
   cfsSellMin: 2500,
-  doSellPerShipment: 1500,
+  doPerShipment: 1500,
   weighmentPerShipment: 350,
-  chcPerCbm: 200,
-  chcPerTon: 200,
+  chcCbm: 200,
+  chcTon: 200,
 };
 
 /** Origin charges in USD per port: [per CBM, per shipment]. */
-export const ORIGIN: Record<string, { label: string; buy: [number, number]; sell: [number, number] }> = {
-  shanghai: { label: "Shanghai", buy: [7, 50], sell: [17, 95] },
-  shenzhen: { label: "Shenzhen", buy: [8, 80], sell: [17, 120] },
-  ningbo: { label: "Ningbo", buy: [10, 65], sell: [17, 120] },
+export const ORIGIN: Record<string, { label: string; buy: [number, number]; sell: [number, number]; names: string[] }> = {
+  shanghai: { label: "Shanghai", buy: [7, 50], sell: [17, 95], names: ["shanghai", "shangai", "shanghi", "sha"] },
+  shenzhen: { label: "Shenzhen", buy: [8, 80], sell: [17, 120], names: ["shenzhen", "shenzen", "shenzhan", "szx", "shekou", "yantian"] },
+  ningbo: { label: "Ningbo", buy: [10, 65], sell: [17, 120], names: ["ningbo", "ningpo", "nbo"] },
 };
+export const ORIGIN_PORTS = Object.values(ORIGIN).map((o) => o.label);
 
 export function originTariff(pol: string) {
-  const p = pol.toLowerCase();
-  const key = Object.keys(ORIGIN).find((k) => p.includes(k) || (k === "shenzhen" && p.includes("shekou")));
-  return key ? ORIGIN[key] : null;
+  const p = pol.toLowerCase().replace(/[^a-z ]/g, " ").trim();
+  if (!p) return null;
+  const words = p.split(/\s+/);
+  return Object.values(ORIGIN).find((o) => o.names.some((nm) => (nm.length <= 3 ? words.includes(nm) : p.includes(nm)))) ?? null;
 }
 
-/** Amounts that are worked out automatically but can be typed over. */
+/**
+ * Rates that start from a default and can be typed over. All are per CBM or per shipment,
+ * except exwSell (a total) and freightSell (per CBM, may be negative = "minus freight").
+ */
 export type OvKey =
-  | "originBuy" | "thcBuy" | "cfsBuy"
-  | "exwSell" | "originSell" | "freightSell" | "thcSell" | "cfsSell" | "doSell" | "weighment" | "chc";
-export const OV_KEYS: OvKey[] = ["originBuy", "thcBuy", "cfsBuy", "exwSell", "originSell", "freightSell", "thcSell", "cfsSell", "doSell", "weighment", "chc"];
+  | "originBuyCbm" | "originBuyShip" | "originSellCbm" | "originSellShip"
+  | "thcBuyCbm" | "cfsBuyCbm" | "edi"
+  | "exwSell" | "freightSell" | "thcSellCbm" | "cfsSellCbm" | "doSell" | "weighment" | "chcCbm" | "chcTon";
+export const OV_KEYS: OvKey[] = [
+  "originBuyCbm", "originBuyShip", "originSellCbm", "originSellShip", "thcBuyCbm", "cfsBuyCbm", "edi",
+  "exwSell", "freightSell", "thcSellCbm", "cfsSellCbm", "doSell", "weighment", "chcCbm", "chcTon",
+];
+export const SELL_KEYS: OvKey[] = ["originSellCbm", "originSellShip", "exwSell", "freightSell", "thcSellCbm", "cfsSellCbm", "doSell", "weighment", "chcCbm", "chcTon"];
 
 export interface LclInput {
   pol: string;
@@ -53,7 +64,6 @@ export interface LclInput {
   freightBuy: number;
   /** USD, EXW only. */
   pickupBuy: number;
-  /** Typed-over amounts (totals, not per CBM; freightSell is per CBM and may be negative). */
   ov: Partial<Record<OvKey, number>>;
 }
 
@@ -63,53 +73,62 @@ export function calcLcl(i: LclInput) {
   const t = originTariff(i.pol);
   const cbm = Math.max(0, i.cbm || 0);
   const n = Math.max(1, Math.round(i.shipments || 1));
+  const tons = Math.max(0, i.weightKg || 0) / 1000;
   const fx = Math.max(0, i.fx || 0);
+  const exw = i.terms !== "FOB";
   const pick = (k: OvKey, auto: number) => {
     const v = i.ov[k];
     return v != null && Number.isFinite(v) ? v : auto;
   };
-  const exw = i.terms !== "FOB";
 
-  // ---- Buy (USD), then INR ----
+  // ---- Rates (defaults, then what the rep typed) ----
+  const auto: Record<OvKey, number> = {
+    originBuyCbm: t?.buy[0] ?? 0,
+    originBuyShip: t?.buy[1] ?? 0,
+    originSellCbm: t?.sell[0] ?? 0,
+    originSellShip: t?.sell[1] ?? 0,
+    thcBuyCbm: FIXED.thcBuyCbm,
+    cfsBuyCbm: FIXED.cfsBuyCbm,
+    edi: FIXED.ediPerShipment,
+    exwSell: 0, // worked out below
+    freightSell: 0, // worked out below
+    thcSellCbm: FIXED.thcSellCbm,
+    cfsSellCbm: FIXED.cfsSellCbm,
+    doSell: FIXED.doPerShipment,
+    weighment: FIXED.weighmentPerShipment,
+    chcCbm: FIXED.chcCbm,
+    chcTon: FIXED.chcTon,
+  };
+  const r = Object.fromEntries(Object.entries(auto).map(([k, v]) => [k, pick(k as OvKey, v)])) as Record<OvKey, number>;
+
+  // ---- Buy ----
   const freightBuyTotal = (i.freightBuy || 0) * cbm;
   const pickupBuy = i.terms === "EXW" ? i.pickupBuy || 0 : 0;
-  const auto = {
-    originBuy: t ? t.buy[0] * cbm + t.buy[1] * n : 0,
-    thcBuy: FIXED.thcBuyPerCbm * cbm,
-    cfsBuy: FIXED.cfsBuyPerCbm * cbm,
-  };
-  const originBuy = pick("originBuy", auto.originBuy);
+  const originBuy = r.originBuyCbm * cbm + r.originBuyShip * n;
   const totalBuyUsd = freightBuyTotal + pickupBuy + originBuy;
   const totalBuyInr = totalBuyUsd * fx;
-  const thcBuy = pick("thcBuy", auto.thcBuy);
-  const cfsBuy = pick("cfsBuy", auto.cfsBuy);
-  const grandCost = totalBuyInr + thcBuy + cfsBuy;
+  const thcBuy = r.thcBuyCbm * cbm;
+  const cfsBuy = r.cfsBuyCbm * cbm;
+  const edi = r.edi * n;
+  const grandCost = totalBuyInr + thcBuy + cfsBuy + edi;
   const target = grandCost * (1 + MARKUP_PCT / 100);
 
   // ---- Sell ----
-  const sellAuto = {
-    // EXW / FCA: pickup + origin buy passed on at cost (whole dollars); the margin is made overall.
-    exwSell: exw ? up(pickupBuy + originBuy) : 0,
-    originSell: !exw && t ? t.sell[0] * cbm + t.sell[1] * n : 0,
-    thcSell: Math.max(FIXED.thcSellPerCbm * cbm, FIXED.thcSellMin),
-    cfsSell: Math.max(FIXED.cfsSellPerCbm * cbm, FIXED.cfsSellMin),
-    doSell: FIXED.doSellPerShipment * n,
-    weighment: FIXED.weighmentPerShipment * n,
-    chc: Math.max(FIXED.chcPerCbm * cbm, FIXED.chcPerTon * ((i.weightKg || 0) / 1000)),
-  };
-  const exwSell = exw ? pick("exwSell", sellAuto.exwSell) : 0;
-  const originSell = exw ? 0 : pick("originSell", sellAuto.originSell);
-  const thcSell = pick("thcSell", sellAuto.thcSell);
-  const cfsSell = pick("cfsSell", sellAuto.cfsSell);
-  const doSell = pick("doSell", sellAuto.doSell);
-  const weighment = pick("weighment", sellAuto.weighment);
-  const chc = pick("chc", sellAuto.chc);
+  // EXW / FCA: pickup + origin buy passed on at cost (whole dollars); the margin is made overall.
+  auto.exwSell = exw ? up(pickupBuy + originBuy) : 0;
+  const exwSell = exw ? pick("exwSell", auto.exwSell) : 0;
+  const originSell = exw ? 0 : r.originSellCbm * cbm + r.originSellShip * n;
+  const thcSell = Math.max(r.thcSellCbm * cbm, FIXED.thcSellMin);
+  const cfsSell = Math.max(r.cfsSellCbm * cbm, FIXED.cfsSellMin);
+  const doSell = r.doSell * n;
+  const weighment = r.weighment * n;
+  const chc = Math.max(r.chcCbm * cbm, r.chcTon * tons);
   const otherSellInr = (exwSell + originSell) * fx + thcSell + cfsSell + doSell + weighment + chc;
 
   // Lowest freight per CBM that still reaches grand total + markup, in whole dollars. It can be
   // negative ("minus freight", paid back to the client) when the local charges already cover it.
-  const suggestedFreightSell = cbm > 0 && fx > 0 ? up((target - otherSellInr) / fx / cbm) || 0 : 0;
-  const freightSell = pick("freightSell", suggestedFreightSell);
+  auto.freightSell = cbm > 0 && fx > 0 ? up((target - otherSellInr) / fx / cbm) || 0 : 0;
+  const freightSell = pick("freightSell", auto.freightSell);
   const freightSellTotal = freightSell * cbm;
   const totalSellUsd = exwSell + originSell + freightSellTotal;
   const grandSell = otherSellInr + freightSellTotal * fx;
@@ -118,8 +137,9 @@ export function calcLcl(i: LclInput) {
   return {
     tariff: t,
     shipments: n,
-    auto: { ...auto, ...sellAuto, freightSell: suggestedFreightSell },
-    buy: { freightBuyTotal, pickupBuy, originBuy, totalBuyUsd, totalBuyInr, thcBuy, cfsBuy },
+    auto,
+    rates: { ...r, exwSell, freightSell },
+    buy: { freightBuyTotal, pickupBuy, originBuy, totalBuyUsd, totalBuyInr, thcBuy, cfsBuy, edi },
     grandCost,
     target,
     sell: { exwSell, originSell, freightSell, freightSellTotal, totalSellUsd, thcSell, cfsSell, doSell, weighment, chc },
