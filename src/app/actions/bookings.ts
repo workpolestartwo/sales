@@ -84,13 +84,15 @@ export async function saveBooking(input: BookingInput): Promise<ActionResult> {
       terms: TERMS.includes(l.terms) ? l.terms : "FOB",
       weightKg: num(l.weightKg, 1e7) ?? 0,
       shipments: Math.min(50, Math.max(1, Math.round(num(l.shipments, 50) ?? 1))),
-      freightBuy: num(l.freightBuy, 1e6) ?? 0,
+      boxRate: num(l.boxRate, 1e7) ?? 0,
+      boxCbm: num(l.boxCbm, 1000) || 70,
+      markupPct: num(l.markupPct, 500) ?? 15,
       pickupBuy: num(l.pickupBuy, 1e7) ?? 0,
       ov,
     };
     const c = calcLcl({ ...details, pol, cbm: quantity, fx: exchangeRate });
     money = {
-      buy_rate: details.freightBuy,
+      buy_rate: c.buy.freightBuy,
       // The column can't hold a negative; the real figure (maybe minus freight) is in details.
       sell_rate: Math.max(0, c.sell.freightSell),
       other_cost_inr: r2(c.grandCost - c.buy.freightBuyTotal * exchangeRate),

@@ -4,8 +4,10 @@
 export type Terms = "FOB" | "EXW" | "FCA";
 export const TERMS: Terms[] = ["FOB", "EXW", "FCA"];
 
-/** Suggested sell = grand total cost + this %. */
+/** Suggested sell = grand total cost + this %. The rep can change it per quote. */
 export const MARKUP_PCT = 15;
+/** Freight is bought per box: box rate ÷ this many CBM = freight buy per CBM. Editable per quote. */
+export const BOX_CBM = 70;
 /** Default USD rate, as used in the sheet. Reps can change it per quote. */
 export const DEFAULT_FX = 97;
 
@@ -20,8 +22,7 @@ export const FIXED = {
   cfsSellMin: 2500,
   doPerShipment: 1500,
   weighmentPerShipment: 350,
-  chcCbm: 200,
-  chcTon: 200,
+  chc: 200, // per CBM or per ton, whichever is higher
 };
 
 /** Origin charges in USD per port: [per CBM, per shipment]. */
@@ -46,12 +47,12 @@ export function originTariff(pol: string) {
 export type OvKey =
   | "originBuyCbm" | "originBuyShip" | "originSellCbm" | "originSellShip"
   | "thcBuyCbm" | "cfsBuyCbm" | "edi"
-  | "exwSell" | "freightSell" | "thcSellCbm" | "cfsSellCbm" | "doSell" | "weighment" | "chcCbm" | "chcTon";
+  | "exwSell" | "freightSell" | "thcSellCbm" | "cfsSellCbm" | "doSell" | "weighment" | "chc";
 export const OV_KEYS: OvKey[] = [
   "originBuyCbm", "originBuyShip", "originSellCbm", "originSellShip", "thcBuyCbm", "cfsBuyCbm", "edi",
-  "exwSell", "freightSell", "thcSellCbm", "cfsSellCbm", "doSell", "weighment", "chcCbm", "chcTon",
+  "exwSell", "freightSell", "thcSellCbm", "cfsSellCbm", "doSell", "weighment", "chc",
 ];
-export const SELL_KEYS: OvKey[] = ["originSellCbm", "originSellShip", "exwSell", "freightSell", "thcSellCbm", "cfsSellCbm", "doSell", "weighment", "chcCbm", "chcTon"];
+export const SELL_KEYS: OvKey[] = ["originSellCbm", "originSellShip", "exwSell", "freightSell", "thcSellCbm", "cfsSellCbm", "doSell", "weighment", "chc"];
 
 export interface LclInput {
   pol: string;
@@ -60,8 +61,12 @@ export interface LclInput {
   weightKg: number;
   shipments: number;
   fx: number;
-  /** USD per CBM. */
-  freightBuy: number;
+  /** USD per box (container); freight buy per CBM = boxRate ÷ boxCbm. */
+  boxRate: number;
+  /** CBM per box, normally 70. */
+  boxCbm: number;
+  /** Suggested sell = grand total + this %. */
+  markupPct: number;
   /** USD, EXW only. */
   pickupBuy: number;
   ov: Partial<Record<OvKey, number>>;
@@ -96,13 +101,14 @@ export function calcLcl(i: LclInput) {
     cfsSellCbm: FIXED.cfsSellCbm,
     doSell: FIXED.doPerShipment,
     weighment: FIXED.weighmentPerShipment,
-    chcCbm: FIXED.chcCbm,
-    chcTon: FIXED.chcTon,
+    chc: FIXED.chc,
   };
   const r = Object.fromEntries(Object.entries(auto).map(([k, v]) => [k, pick(k as OvKey, v)])) as Record<OvKey, number>;
 
   // ---- Buy ----
-  const freightBuyTotal = (i.freightBuy || 0) * cbm;
+  const boxCbm = i.boxCbm > 0 ? i.boxCbm : BOX_CBM;
+  const freightBuy = (i.boxRate || 0) / boxCbm; // exact, as the sheet does (=3200/70)
+  const freightBuyTotal = freightBuy * cbm;
   const pickupBuy = i.terms === "EXW" ? i.pickupBuy || 0 : 0;
   const originBuy = r.originBuyCbm * cbm + r.originBuyShip * n;
   const totalBuyUsd = freightBuyTotal + pickupBuy + originBuy;
@@ -111,7 +117,8 @@ export function calcLcl(i: LclInput) {
   const cfsBuy = r.cfsBuyCbm * cbm;
   const edi = r.edi * n;
   const grandCost = totalBuyInr + thcBuy + cfsBuy + edi;
-  const target = grandCost * (1 + MARKUP_PCT / 100);
+  const markupPct = Number.isFinite(i.markupPct) && i.markupPct >= 0 ? i.markupPct : MARKUP_PCT;
+  const target = grandCost * (1 + markupPct / 100);
 
   // ---- Sell ----
   // EXW / FCA: pickup + origin buy passed on at cost (whole dollars); the margin is made overall.
@@ -122,7 +129,7 @@ export function calcLcl(i: LclInput) {
   const cfsSell = Math.max(r.cfsSellCbm * cbm, FIXED.cfsSellMin);
   const doSell = r.doSell * n;
   const weighment = r.weighment * n;
-  const chc = Math.max(r.chcCbm * cbm, r.chcTon * tons);
+  const chc = r.chc * Math.max(cbm, tons);
   const otherSellInr = (exwSell + originSell) * fx + thcSell + cfsSell + doSell + weighment + chc;
 
   // Lowest freight per CBM that still reaches grand total + markup, in whole dollars. It can be
@@ -139,7 +146,8 @@ export function calcLcl(i: LclInput) {
     shipments: n,
     auto,
     rates: { ...r, exwSell, freightSell },
-    buy: { freightBuyTotal, pickupBuy, originBuy, totalBuyUsd, totalBuyInr, thcBuy, cfsBuy, edi },
+    markupPct,
+    buy: { freightBuy, freightBuyTotal, pickupBuy, originBuy, totalBuyUsd, totalBuyInr, thcBuy, cfsBuy, edi },
     grandCost,
     target,
     sell: { exwSell, originSell, freightSell, freightSellTotal, totalSellUsd, thcSell, cfsSell, doSell, weighment, chc },

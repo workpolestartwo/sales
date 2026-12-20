@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { Users } from "lucide-react";
 import { saveBooking } from "@/app/actions/bookings";
 import { calcBooking, inr, type Booking } from "@/lib/bookings";
-import { calcLcl, DEFAULT_FX, FIXED, MARKUP_PCT, ORIGIN_PORTS, SELL_KEYS, TERMS, type OvKey, type Terms } from "@/lib/margin";
+import { BOX_CBM, calcLcl, DEFAULT_FX, FIXED, MARKUP_PCT, ORIGIN_PORTS, SELL_KEYS, TERMS, type OvKey, type Terms } from "@/lib/margin";
 import { COMMON_PORTS, CONTAINER_LABELS, money, suggestedQuote, validity, type ContainerType, type Currency, type Direction, type Rate } from "@/lib/rates";
 import { formatDate } from "@/lib/dates";
 import { LazyClientPicker } from "./lazy-client-picker";
@@ -62,7 +62,9 @@ export function BookingForm({
   const [terms, setTerms] = useState<Terms>(d?.terms ?? "FOB");
   const [weight, setWeight] = useState(s(d?.weightKg));
   const [shipments, setShipments] = useState(String(d?.shipments ?? 1));
-  const [freightBuy, setFreightBuy] = useState(s(d?.freightBuy));
+  const [boxRate, setBoxRate] = useState(s(d?.boxRate));
+  const [boxCbm, setBoxCbm] = useState(String(d?.boxCbm ?? BOX_CBM));
+  const [markup, setMarkup] = useState(String(d?.markupPct ?? MARKUP_PCT));
   const [pickupBuy, setPickupBuy] = useState(s(d?.pickupBuy));
   const [ov, setOv] = useState<Partial<Record<OvKey, string>>>(() =>
     Object.fromEntries(Object.entries(d?.ov ?? {}).map(([k, v]) => [k, String(v)])),
@@ -99,7 +101,7 @@ export function BookingForm({
   const fxCur: Currency = lclMode ? "USD" : currency;
   const rateFx = fxCur === "INR" ? 1 : n(fx);
   const ovNum = Object.fromEntries(Object.entries(ov).map(([k, v]) => [k, n(v ?? "")])) as Partial<Record<OvKey, number>>;
-  const lclIn = { pol, terms, cbm: n(qty), weightKg: n(weight), shipments: n(shipments) || 1, fx: rateFx, freightBuy: n(freightBuy), pickupBuy: n(pickupBuy), ov: ovNum };
+  const lclIn = { pol, terms, cbm: n(qty), weightKg: n(weight), shipments: n(shipments) || 1, fx: rateFx, boxRate: n(boxRate), boxCbm: n(boxCbm) || BOX_CBM, markupPct: markup.trim() === "" ? MARKUP_PCT : n(markup), pickupBuy: n(pickupBuy), ov: ovNum };
   const lcl = calcLcl(lclIn);
   const fcl = calcBooking({ quantity: n(qty), exchange_rate: rateFx, buy_rate: n(buy), sell_rate: n(sell), other_cost_inr: n(otherCost), other_sale_inr: n(otherSale) });
   const result = lclMode
@@ -118,7 +120,7 @@ export function BookingForm({
 
   function applyRate(r: RateLite) {
     if (lclMode) {
-      setFreightBuy(String(r.buy_rate));
+      setBoxRate(fmt(r.buy_rate * (n(boxCbm) || BOX_CBM)));
       return;
     }
     setCurrency(r.currency);
@@ -148,7 +150,7 @@ export function BookingForm({
         id: booking?.id, status, clientId, clientName, direction, pol, pod, containerType: type,
         quantity: n(qty), currency: fxCur, exchangeRate: rateFx,
         ...(lclMode
-          ? { lcl: { terms, weightKg: n(weight), shipments: n(shipments) || 1, freightBuy: n(freightBuy), pickupBuy: n(pickupBuy), ov: ovNum } }
+          ? { lcl: { terms, weightKg: n(weight), shipments: n(shipments) || 1, boxRate: lclIn.boxRate, boxCbm: lclIn.boxCbm, markupPct: lclIn.markupPct, pickupBuy: n(pickupBuy), ov: ovNum } }
           : { buyRate: n(buy), sellRate: n(sell), otherCostInr: n(otherCost), otherSaleInr: n(otherSale) }),
         quoteDate: booking?.quote_date ?? today, bookedDate: status === "booked" ? bookedDate : null, notes,
       });
@@ -324,8 +326,13 @@ export function BookingForm({
 
       {lclMode ? (
         <section className="card p-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold">Margin sheet</h2>
+            <label className="ml-auto flex items-center gap-1 text-xs text-muted">
+              Margin
+              <input className="input min-h-9 w-12 px-1.5 text-center text-sm" inputMode="decimal" value={markup} onChange={(e) => setMarkup(e.target.value)} aria-label="Margin % for the suggestion" />
+              %
+            </label>
             <label className="flex items-center gap-1.5 text-xs text-muted">
               1 USD = ₹
               <input className="input min-h-9 w-16 px-2 text-sm" inputMode="decimal" value={fx} onChange={(e) => setFx(e.target.value)} aria-label="Exchange rate" />
@@ -343,12 +350,29 @@ export function BookingForm({
           )}
 
           {head("Freight (USD)")}
+          <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_4.5rem] items-end gap-2 py-1">
+            <p className="min-w-0 pb-2 text-sm leading-tight">Box rate <span className="text-[10px] text-muted">÷ CBM per box</span></p>
+            <div className="min-w-0">
+              <p className="mb-0.5 text-right text-[10px] font-semibold text-muted">Buy / box</p>
+              <div className="relative">
+                <span className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-xs text-muted">$</span>
+                <input className="input min-h-10 pr-2 pl-5 text-right text-sm tabular-nums" inputMode="decimal" value={boxRate} placeholder="3000" onChange={(e) => setBoxRate(e.target.value)} aria-label="Box rate" />
+              </div>
+            </div>
+            <div className="min-w-0">
+              <p className="mb-0.5 text-right text-[10px] font-semibold text-muted">÷ CBM</p>
+              <input className="input min-h-10 px-2 text-right text-sm tabular-nums" inputMode="decimal" value={boxCbm} onChange={(e) => setBoxCbm(e.target.value)} aria-label="CBM per box" />
+            </div>
+          </div>
           {row(
             "Freight / CBM",
             lcl.auto.freightSell < 0
-              ? `Lowest for ${MARKUP_PCT}%: minus $${fmt(-lcl.auto.freightSell)} (paid back to client)`
-              : `Lowest for ${MARKUP_PCT}%: $${fmt(lcl.auto.freightSell)}`,
-            cell({ cur: "$", value: freightBuy, onChange: setFreightBuy, label: "Freight buy per CBM", note: lcl.buy.freightBuyTotal ? usd(lcl.buy.freightBuyTotal) : undefined }),
+              ? `Lowest for ${fmt(lcl.markupPct)}%: minus $${fmt(-lcl.auto.freightSell)} (paid back to client)`
+              : `Lowest for ${fmt(lcl.markupPct)}%: $${fmt(lcl.auto.freightSell)}`,
+            <div className="min-w-0 rounded-lg bg-bg px-1 py-2 text-right text-sm font-semibold tabular-nums">
+              ${fmt(lcl.buy.freightBuy)}
+              {lcl.buy.freightBuyTotal > 0 && <p className="text-[10px] font-normal text-muted">{usd(lcl.buy.freightBuyTotal)}</p>}
+            </div>,
             cell({ k: "freightSell", cur: "$", label: "Freight sell per CBM", note: lcl.sell.freightSellTotal ? usd(lcl.sell.freightSellTotal) : undefined }),
           )}
 
@@ -374,15 +398,14 @@ export function BookingForm({
             cell({ k: "cfsSellCbm", cur: "₹", label: "CFS sell per CBM", note: inr(lcl.sell.cfsSell) }))}
           {row("DO / shipment", null, blank, cell({ k: "doSell", cur: "₹", label: "DO per shipment", note: nShip > 1 ? inr(lcl.sell.doSell) : undefined }))}
           {row("Weighment / shipment", null, blank, cell({ k: "weighment", cur: "₹", label: "Weighment per shipment", note: nShip > 1 ? inr(lcl.sell.weighment) : undefined }))}
-          {row("CHC / CBM", null, blank, cell({ k: "chcCbm", cur: "₹", label: "CHC per CBM" }))}
-          {row("CHC / ton", n(weight) ? "Whichever is higher" : "Add weight above", blank, cell({ k: "chcTon", cur: "₹", label: "CHC per ton", note: inr(lcl.sell.chc) }))}
+          {row("CHC", `Per CBM or per ton, whichever is higher${n(weight) ? "" : " (add weight above)"}`, blank, cell({ k: "chc", cur: "₹", label: "CHC rate", note: inr(lcl.sell.chc) }))}
 
           {head("Fixed charges (₹)")}
           {row("EDI filing / shipment", null, cell({ k: "edi", cur: "₹", label: "EDI filing per shipment", note: nShip > 1 ? inr(lcl.buy.edi) : undefined }), blank)}
 
           <div className="mt-2 border-t border-line">
             {totalRow("Grand total", inr(lcl.grandCost), inr(lcl.grandSell), { strong: true })}
-            {totalRow(`Grand total + ${MARKUP_PCT}%`, inr(lcl.target), null, { tone: "text-brand font-semibold" })}
+            {totalRow(`Grand total + ${fmt(lcl.markupPct)}%`, inr(lcl.target), null, { tone: "text-brand font-semibold" })}
           </div>
           {SELL_KEYS.some((k) => ov[k] != null) && (
             <button type="button" className="mt-1 text-xs font-semibold text-brand" onClick={resetSells}>Use all suggested sell rates</button>
