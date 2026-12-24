@@ -4,7 +4,7 @@ import { useMemo, useState, useTransition, type ReactNode } from "react";
 import { fetchClientOptions } from "@/app/actions/options";
 import type { ClientOption } from "@/lib/data";
 import { useRouter } from "next/navigation";
-import { Users } from "lucide-react";
+import { ChevronRight, Users } from "lucide-react";
 import { saveBooking } from "@/app/actions/bookings";
 import { calcBooking, inr, type Booking } from "@/lib/bookings";
 import { BOX_CBM, calcLcl, DEFAULT_FX, FIXED, MARKUP_PCT, ORIGIN_PORTS, SELL_KEYS, TERMS, type OvKey, type Terms } from "@/lib/margin";
@@ -70,6 +70,8 @@ export function BookingForm({
     Object.fromEntries(Object.entries(d?.ov ?? {}).map(([k, v]) => [k, String(v)])),
   );
 
+  // Margin sheet sections folded to one line until tapped (origin opens by itself when the POL has no set rates).
+  const [openSec, setOpenSec] = useState<Partial<Record<"origin" | "dest" | "fixed", boolean>>>({});
   const [bookedDate, setBookedDate] = useState(booking?.booked_date ?? today);
   const [notes, setNotes] = useState(booking?.notes ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -159,68 +161,78 @@ export function BookingForm({
     });
   }
 
-  // ---- Margin sheet layout: label | Buy | Sell, like the Excel ----
-  const COLS = "grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem] gap-2";
+  // ---- Margin sheet layout: label | Buy | Sell, like the Excel, kept compact ----
+  const COLS = "grid grid-cols-[minmax(0,1fr)_5.25rem_5.25rem] gap-1.5";
   /**
    * One amount box. With `k` it starts from the default rate and can be typed over
    * (orange border, ↺ puts the default back); without `k` it's a plain field.
    */
-  const cell = ({ k, cur, value, onChange, note, label }: { k?: OvKey; cur: "$" | "₹"; value?: string; onChange?: (v: string) => void; note?: string; label: string }) => {
+  const cell = ({ k, cur, value, onChange, note, label, placeholder }: { k?: OvKey; cur: "$" | "₹"; value?: string; onChange?: (v: string) => void; note?: string; label: string; placeholder?: string }) => {
     const typed = k != null && ov[k] != null;
     const shown = k ? (typed ? ov[k]! : fmt(lcl.auto[k])) : value ?? "";
     return (
       <div className="min-w-0">
         <div className="relative">
-          <span className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-xs text-muted">{cur}</span>
+          <span className="pointer-events-none absolute top-1/2 left-1.5 -translate-y-1/2 text-[11px] text-muted">{cur}</span>
           <input
-            className={`input min-h-10 pr-2 pl-5 text-right text-sm tabular-nums ${typed ? "border-amber-400" : ""}`}
+            className={`input min-h-8 rounded-lg py-0 pr-1.5 pl-4 text-right text-sm tabular-nums ${typed ? "border-amber-400" : ""}`}
             inputMode="decimal"
             value={shown}
-            placeholder="0"
+            placeholder={placeholder ?? "0"}
             onChange={(e) => (k ? setO(k, e.target.value) : onChange?.(e.target.value))}
             aria-label={label}
           />
         </div>
-        <div className="mt-0.5 flex min-h-4 items-center justify-end gap-1 text-[10px] leading-none text-muted">
-          {typed && (
-            <button type="button" onClick={() => resetO(k!)} className="font-semibold text-brand" aria-label={`${label}: back to ${cur}${fmt(lcl.auto[k!])}`}>
-              ↺ {cur}{fmt(lcl.auto[k!])}
-            </button>
-          )}
-          {note && !typed && <span className="truncate">{note}</span>}
-        </div>
+        {(typed || note) && (
+          <p className="mt-px truncate text-right text-[10px] leading-tight text-muted">
+            {typed ? (
+              <button type="button" onClick={() => resetO(k!)} className="font-semibold text-brand" aria-label={`${label}: back to ${cur}${fmt(lcl.auto[k!])}`}>
+                ↺ {cur}{fmt(lcl.auto[k!])}
+              </button>
+            ) : note}
+          </p>
+        )}
       </div>
     );
   };
   const blank = <div />;
-  const row = (label: string, hint: string | null, buyCell: ReactNode, sellCell: ReactNode) => (
-    <div className={`${COLS} items-start py-1`}>
-      <div className="min-w-0 pt-6">
-        <p className="text-sm leading-tight">{label}</p>
-        {hint && <p className="mt-0.5 text-[10px] leading-tight text-muted">{hint}</p>}
-      </div>
-      {[["Buy", buyCell], ["Sell", sellCell]].map(([side, c]) =>
-        c === blank ? (
-          <div key={side as string} />
-        ) : (
-          // "Buy" / "Sell" written above every box, so it's clear on a narrow phone.
-          <div key={side as string} className="min-w-0">
-            <p className={`mb-0.5 text-right text-[10px] font-semibold ${side === "Buy" ? "text-muted" : "text-brand"}`}>{side as string}</p>
-            {c}
-          </div>
-        ),
-      )}
+  const row = (label: ReactNode, buyCell: ReactNode, sellCell: ReactNode) => (
+    <div className={`${COLS} items-start py-0.5`}>
+      <div className="min-w-0 pt-1.5 text-[13px] leading-tight">{label}</div>
+      {buyCell}
+      {sellCell}
     </div>
   );
-  const totalRow = (label: string, buyText: string | null, sellText: string | null, opts: { strong?: boolean; tone?: string } = {}) => (
-    <div className={`${COLS} items-center py-2 text-sm ${opts.strong ? "font-bold" : "text-muted"}`}>
+  const totalRow = (label: string, buyText: ReactNode, sellText: ReactNode, opts: { strong?: boolean; tone?: string } = {}) => (
+    <div className={`${COLS} items-center py-1 text-[13px] ${opts.strong ? "font-bold" : "text-muted"}`}>
       <span className="min-w-0">{label}</span>
-      <span className={`text-right tabular-nums ${opts.tone ?? ""}`}>{buyText ?? ""}</span>
-      <span className="text-right tabular-nums">{sellText ?? ""}</span>
+      <span className={`text-right tabular-nums ${opts.tone ?? ""}`}>{buyText}</span>
+      <span className="text-right tabular-nums">{sellText}</span>
     </div>
   );
-  const head = (title: string) => <p className="pt-3 pb-1 text-[11px] font-bold tracking-wide text-muted uppercase">{title}</p>;
+  const head = (title: string) => <p className="pt-2 text-[10px] font-bold tracking-wide text-muted uppercase">{title}</p>;
+  const small = (t: string) => <span className="block text-[10px] font-normal text-muted">{t}</span>;
   const nShip = lcl.shipments;
+  /** One line per section with its buy and sell totals; tap to open it and edit the rates. */
+  const fold = (key: "origin" | "dest" | "fixed", title: string, buyText: string, sellText: string, keys: OvKey[], open: boolean, body: ReactNode) => {
+    const edited = keys.some((k) => ov[k] != null);
+    return (
+      <div className="border-b border-line">
+        <button type="button" onClick={() => setOpenSec((o) => ({ ...o, [key]: !open }))} aria-expanded={open}
+          className={`${COLS} min-h-10 w-full items-center py-1 text-left text-[13px] font-semibold active:bg-bg`}>
+          <span className="flex min-w-0 items-center gap-1">
+            <ChevronRight size={14} className={`shrink-0 text-muted transition-transform ${open ? "rotate-90" : ""}`} />
+            <span className="truncate">{title}</span>
+            {edited && <span className="size-1.5 shrink-0 rounded-full bg-amber-500" title="Rates changed" />}
+          </span>
+          <span className="text-right tabular-nums">{buyText}</span>
+          <span className="text-right tabular-nums">{sellText}</span>
+        </button>
+        {open && <div className="pb-1.5">{body}</div>}
+      </div>
+    );
+  };
+  const perShip = nShip > 1 ? ` × ${nShip}` : "";
 
   return (
     <div className="space-y-4 p-4 pb-40">
@@ -325,90 +337,95 @@ export function BookingForm({
       </section>
 
       {lclMode ? (
-        <section className="card p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold">Margin sheet</h2>
-            <label className="ml-auto flex items-center gap-1 text-xs text-muted">
+        <section className="card p-3">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <h2 className="mr-auto text-sm font-bold">Margin sheet</h2>
+            <label className="flex items-center gap-1 text-[11px] text-muted">
               Margin
-              <input className="input min-h-9 w-12 px-1.5 text-center text-sm" inputMode="decimal" value={markup} onChange={(e) => setMarkup(e.target.value)} aria-label="Margin % for the suggestion" />
-              %
+              <input className="input min-h-7 w-11 rounded-md px-1 py-0 text-center text-sm" inputMode="decimal" value={markup} onChange={(e) => setMarkup(e.target.value)} aria-label="Margin % for the suggestion" />%
             </label>
-            <label className="flex items-center gap-1.5 text-xs text-muted">
-              1 USD = ₹
-              <input className="input min-h-9 w-16 px-2 text-sm" inputMode="decimal" value={fx} onChange={(e) => setFx(e.target.value)} aria-label="Exchange rate" />
+            <label className="flex items-center gap-1 text-[11px] text-muted">
+              $1 = ₹
+              <input className="input min-h-7 w-12 rounded-md px-1 py-0 text-center text-sm" inputMode="decimal" value={fx} onChange={(e) => setFx(e.target.value)} aria-label="Exchange rate" />
             </label>
           </div>
 
           {match && (
-            <div className="mt-2 flex items-center gap-2 rounded-xl bg-bg p-3 text-xs">
-              <p className="min-w-0 flex-1">
-                Rates tab: <b>{money(match.buy_rate, match.currency)}</b> per CBM
-                <span className={validity(match.valid_until, today) === "expired" ? " text-red-600" : " text-muted"}> · valid till {formatDate(match.valid_until)}</span>
+            <div className="mt-1.5 flex items-center gap-2 rounded-lg bg-bg px-2.5 py-1.5 text-[11px]">
+              <p className="min-w-0 flex-1 truncate">
+                Rates tab: <b>{money(match.buy_rate, match.currency)}</b>/CBM
+                <span className={validity(match.valid_until, today) === "expired" ? " text-red-600" : " text-muted"}> · till {formatDate(match.valid_until)}</span>
               </p>
-              <button type="button" className="btn-secondary min-h-9 shrink-0 px-3 text-xs" onClick={() => applyRate(match)}>Use</button>
+              <button type="button" className="shrink-0 text-xs font-semibold text-brand" onClick={() => applyRate(match)}>Use</button>
             </div>
           )}
+
+          {/* Buy / Sell written once, as column headings */}
+          <div className={`${COLS} mt-2 border-b border-line pb-1 text-[11px] font-bold`}>
+            <span />
+            <span className="text-right text-muted">Buy</span>
+            <span className="text-right text-brand">Sell</span>
+          </div>
 
           {head("Freight (USD)")}
-          <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_4.5rem] items-end gap-2 py-1">
-            <p className="min-w-0 pb-2 text-sm leading-tight">Box rate <span className="text-[10px] text-muted">÷ CBM per box</span></p>
-            <div className="min-w-0">
-              <p className="mb-0.5 text-right text-[10px] font-semibold text-muted">Buy / box</p>
-              <div className="relative">
-                <span className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-xs text-muted">$</span>
-                <input className="input min-h-10 pr-2 pl-5 text-right text-sm tabular-nums" inputMode="decimal" value={boxRate} placeholder="3000" onChange={(e) => setBoxRate(e.target.value)} aria-label="Box rate" />
-              </div>
-            </div>
-            <div className="min-w-0">
-              <p className="mb-0.5 text-right text-[10px] font-semibold text-muted">÷ CBM</p>
-              <input className="input min-h-10 px-2 text-right text-sm tabular-nums" inputMode="decimal" value={boxCbm} onChange={(e) => setBoxCbm(e.target.value)} aria-label="CBM per box" />
-            </div>
-          </div>
           {row(
-            "Freight / CBM",
-            lcl.auto.freightSell < 0
-              ? `Lowest for ${fmt(lcl.markupPct)}%: minus $${fmt(-lcl.auto.freightSell)} (paid back to client)`
-              : `Lowest for ${fmt(lcl.markupPct)}%: $${fmt(lcl.auto.freightSell)}`,
-            <div className="min-w-0 rounded-lg bg-bg px-1 py-2 text-right text-sm font-semibold tabular-nums">
-              ${fmt(lcl.buy.freightBuy)}
-              {lcl.buy.freightBuyTotal > 0 && <p className="text-[10px] font-normal text-muted">{usd(lcl.buy.freightBuyTotal)}</p>}
-            </div>,
-            cell({ k: "freightSell", cur: "$", label: "Freight sell per CBM", note: lcl.sell.freightSellTotal ? usd(lcl.sell.freightSellTotal) : undefined }),
+            <>
+              Freight / CBM
+              <span className="mt-0.5 flex items-center gap-1 text-[10px] text-muted">
+                box ÷
+                <input className="input min-h-6 w-10 rounded-md px-1 py-0 text-center text-[11px]" inputMode="decimal" value={boxCbm} onChange={(e) => setBoxCbm(e.target.value)} aria-label="CBM per box" />
+                CBM
+              </span>
+            </>,
+            cell({ cur: "$", value: boxRate, onChange: setBoxRate, label: "Box rate", placeholder: "box", note: n(boxRate) ? `= $${fmt(lcl.buy.freightBuy)}/CBM` : "box rate" }),
+            cell({ k: "freightSell", cur: "$", label: "Freight sell per CBM",
+              note: lcl.auto.freightSell < 0 ? `lowest −$${fmt(-lcl.auto.freightSell)}` : `lowest $${fmt(lcl.auto.freightSell)}` }),
           )}
+          {terms === "EXW" && row("Pickup", cell({ cur: "$", value: pickupBuy, onChange: setPickupBuy, label: "Pickup buy" }), blank)}
 
-          {head(`Origin (USD)${lcl.tariff ? ` · ${lcl.tariff.label} rates` : ""}`)}
-          {!lcl.tariff && <p className="text-[11px] text-amber-700">No set rates for this POL. Pick Shanghai, Shenzhen or Ningbo above, or type the rates.</p>}
-          {terms === "EXW" && row("Pickup", null, cell({ cur: "$", value: pickupBuy, onChange: setPickupBuy, label: "Pickup buy" }), blank)}
-          {row("Origin / CBM", null,
-            cell({ k: "originBuyCbm", cur: "$", label: "Origin buy per CBM", note: lcl.buy.originBuy ? `total ${usd(lcl.buy.originBuy)}` : undefined }),
-            terms === "FOB" ? cell({ k: "originSellCbm", cur: "$", label: "Origin sell per CBM", note: lcl.sell.originSell ? `total ${usd(lcl.sell.originSell)}` : undefined }) : blank)}
-          {row("Origin / shipment", nShip > 1 ? `× ${nShip} shipments` : null,
-            cell({ k: "originBuyShip", cur: "$", label: "Origin buy per shipment" }),
-            terms === "FOB" ? cell({ k: "originSellShip", cur: "$", label: "Origin sell per shipment" }) : blank)}
-          {terms !== "FOB" && row(`${terms} sell`, `${terms === "EXW" ? "Pickup + origin" : "Origin"} buy at cost`, blank, cell({ k: "exwSell", cur: "$", label: `${terms} sell` }))}
-          {totalRow("Total USD", usd(lcl.buy.totalBuyUsd), usd(lcl.sell.totalSellUsd), { strong: true })}
-          {totalRow(`In ₹ at ${fmt(rateFx)}`, inr(lcl.buy.totalBuyInr), inr(lcl.sell.totalSellUsd * rateFx))}
+          <div className="mt-1.5 border-t border-line">
+            {fold("origin", `Origin${lcl.tariff ? ` · ${lcl.tariff.label}` : ""}`, usd(lcl.buy.originBuy), usd(lcl.sell.exwSell || lcl.sell.originSell),
+              ["originBuyCbm", "originBuyShip", "originSellCbm", "originSellShip", "exwSell"], openSec.origin ?? !lcl.tariff, <>
+                {!lcl.tariff && <p className="text-[10px] text-amber-700">No set rates for this POL: pick a port above or type them.</p>}
+                {row("Per CBM",
+                  cell({ k: "originBuyCbm", cur: "$", label: "Origin buy per CBM" }),
+                  terms === "FOB" ? cell({ k: "originSellCbm", cur: "$", label: "Origin sell per CBM" }) : blank)}
+                {row(`Per shipment${perShip}`,
+                  cell({ k: "originBuyShip", cur: "$", label: "Origin buy per shipment" }),
+                  terms === "FOB" ? cell({ k: "originSellShip", cur: "$", label: "Origin sell per shipment" }) : blank)}
+                {terms !== "FOB" && row(`${terms} sell`, blank, cell({ k: "exwSell", cur: "$", label: `${terms} sell`, note: "at cost" }))}
+              </>)}
+          </div>
+          {totalRow("Total USD",
+            <>{usd(lcl.buy.totalBuyUsd)}{small(inr(lcl.buy.totalBuyInr))}</>,
+            <>{usd(lcl.sell.totalSellUsd)}{small(inr(lcl.sell.totalSellUsd * rateFx))}</>,
+            { strong: true })}
 
-          {head("Destination (₹)")}
-          {row("THC / CBM", `Sell min ₹${FIXED.thcSellMin}`,
-            cell({ k: "thcBuyCbm", cur: "₹", label: "THC buy per CBM", note: inr(lcl.buy.thcBuy) }),
-            cell({ k: "thcSellCbm", cur: "₹", label: "THC sell per CBM", note: inr(lcl.sell.thcSell) }))}
-          {row("CFS / CBM", `Sell min ₹${FIXED.cfsSellMin}`,
-            cell({ k: "cfsBuyCbm", cur: "₹", label: "CFS buy per CBM", note: inr(lcl.buy.cfsBuy) }),
-            cell({ k: "cfsSellCbm", cur: "₹", label: "CFS sell per CBM", note: inr(lcl.sell.cfsSell) }))}
-          {row("DO / shipment", null, blank, cell({ k: "doSell", cur: "₹", label: "DO per shipment", note: nShip > 1 ? inr(lcl.sell.doSell) : undefined }))}
-          {row("Weighment / shipment", null, blank, cell({ k: "weighment", cur: "₹", label: "Weighment per shipment", note: nShip > 1 ? inr(lcl.sell.weighment) : undefined }))}
-          {row("CHC", `Per CBM or per ton, whichever is higher${n(weight) ? "" : " (add weight above)"}`, blank, cell({ k: "chc", cur: "₹", label: "CHC rate", note: inr(lcl.sell.chc) }))}
+          <div className="border-t border-line">
+            {fold("dest", "Destination", inr(lcl.buy.thcBuy + lcl.buy.cfsBuy),
+              inr(lcl.sell.thcSell + lcl.sell.cfsSell + lcl.sell.doSell + lcl.sell.weighment + lcl.sell.chc),
+              ["thcBuyCbm", "cfsBuyCbm", "thcSellCbm", "cfsSellCbm", "doSell", "weighment", "chc"], openSec.dest ?? false, <>
+                {row("THC / CBM",
+                  cell({ k: "thcBuyCbm", cur: "₹", label: "THC buy per CBM", note: inr(lcl.buy.thcBuy) }),
+                  cell({ k: "thcSellCbm", cur: "₹", label: "THC sell per CBM", note: `${inr(lcl.sell.thcSell)} · min ${FIXED.thcSellMin}` }))}
+                {row("CFS / CBM",
+                  cell({ k: "cfsBuyCbm", cur: "₹", label: "CFS buy per CBM", note: inr(lcl.buy.cfsBuy) }),
+                  cell({ k: "cfsSellCbm", cur: "₹", label: "CFS sell per CBM", note: `${inr(lcl.sell.cfsSell)} · min ${FIXED.cfsSellMin}` }))}
+                {row(`DO / shipment${perShip}`, blank, cell({ k: "doSell", cur: "₹", label: "DO per shipment" }))}
+                {row(`Weighment${perShip}`, blank, cell({ k: "weighment", cur: "₹", label: "Weighment per shipment" }))}
+                {row(<>CHC {small(n(weight) ? "per CBM or ton, higher" : "add weight above")}</>, blank, cell({ k: "chc", cur: "₹", label: "CHC rate", note: inr(lcl.sell.chc) }))}
+              </>)}
+            {fold("fixed", "Fixed charges", inr(lcl.buy.edi), "", ["edi"], openSec.fixed ?? false, <>
+                {row(`EDI filing${perShip}`, cell({ k: "edi", cur: "₹", label: "EDI filing per shipment" }), blank)}
+              </>)}
+          </div>
 
-          {head("Fixed charges (₹)")}
-          {row("EDI filing / shipment", null, cell({ k: "edi", cur: "₹", label: "EDI filing per shipment", note: nShip > 1 ? inr(lcl.buy.edi) : undefined }), blank)}
-
-          <div className="mt-2 border-t border-line">
+          <div>
             {totalRow("Grand total", inr(lcl.grandCost), inr(lcl.grandSell), { strong: true })}
-            {totalRow(`Grand total + ${fmt(lcl.markupPct)}%`, inr(lcl.target), null, { tone: "text-brand font-semibold" })}
+            {totalRow(`+ ${fmt(lcl.markupPct)}% target`, inr(lcl.target), "", { tone: "text-brand font-semibold" })}
           </div>
           {SELL_KEYS.some((k) => ov[k] != null) && (
-            <button type="button" className="mt-1 text-xs font-semibold text-brand" onClick={resetSells}>Use all suggested sell rates</button>
+            <button type="button" className="text-xs font-semibold text-brand" onClick={resetSells}>Use all suggested sell rates</button>
           )}
         </section>
       ) : (
@@ -459,19 +476,6 @@ export function BookingForm({
         </section>
       )}
 
-      <section className="card p-4">
-        <div className="grid grid-cols-3 gap-2 text-center">
-          <div><p className="font-bold tabular-nums">{inr(result.sale)}</p><p className="text-[11px] text-muted">Sale</p></div>
-          <div><p className="font-bold tabular-nums">{inr(result.cost)}</p><p className="text-[11px] text-muted">Cost</p></div>
-          <div>
-            <p className={`font-bold tabular-nums ${result.profit < 0 ? "text-red-600" : "text-green-700"}`}>{inr(result.profit)}</p>
-            <p className="text-[11px] text-muted">Profit</p>
-          </div>
-        </div>
-        <p className={`mt-3 text-center text-2xl font-bold tabular-nums ${result.profit < 0 ? "text-red-600" : ""}`}>{result.marginPct.toFixed(1)}% <span className="text-sm font-medium text-muted">over cost</span></p>
-        {fxCur !== "INR" && !rateFx && <p className="mt-2 text-center text-xs text-red-600">Enter the exchange rate to see rupee amounts.</p>}
-      </section>
-
       <section className="card space-y-3 p-4">
         {booking?.status === "booked" && (
           <div>
@@ -488,6 +492,12 @@ export function BookingForm({
       {error && <p className="text-sm text-red-600">{error}</p>}
 
       <div className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 border-t border-line bg-surface/95 p-3 backdrop-blur">
+        <div className="mx-auto mb-2 flex max-w-xl items-baseline justify-between gap-2 text-xs tabular-nums">
+          <span className="text-muted">Sale <b className="text-ink">{inr(result.sale)}</b></span>
+          <span className="text-muted">Profit <b className={result.profit < 0 ? "text-red-600" : "text-green-700"}>{inr(result.profit)}</b></span>
+          <span className={`text-base font-bold ${result.profit < 0 ? "text-red-600" : ""}`}>{result.marginPct.toFixed(1)}%<span className="ml-0.5 text-[10px] font-medium text-muted">over cost</span></span>
+        </div>
+        {fxCur !== "INR" && !rateFx && <p className="mb-2 text-center text-xs text-red-600">Enter the exchange rate to see rupee amounts.</p>}
         <div className="mx-auto grid max-w-xl grid-cols-2 gap-2">
           <button className="btn-secondary" disabled={pending} onClick={() => save("quoted")}>{booking?.status === "booked" ? "Move to quotes" : "Save quote"}</button>
           <button className="btn-primary" disabled={pending} onClick={() => save("booked")}>{pending ? "Saving…" : booking?.status === "booked" ? "Save booking" : "Final booking"}</button>
